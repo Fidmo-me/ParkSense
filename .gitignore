@@ -1,0 +1,31 @@
+# Rust
+target/
+**/target/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Node
+node_modules/
+app/dist/
+
+# ML data and artifacts (large, licensed separately)
+ml/data/raw/
+ml/data/processed/
+ml/runs/
+*.ckpt
+*.pt
+
+# Secrets and local settings
+.env
+.env.*
+.claude/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

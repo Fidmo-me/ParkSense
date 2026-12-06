@@ -1,0 +1,5 @@
+[workspace]
+resolver = "2"
+members = ["firmware/core", "tools"]
+# firmware/wearable and firmware/station are ESP32-S3 crates with their own
+# toolchain and target; they are added as separate workspaces later.

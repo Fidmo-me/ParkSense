@@ -1,0 +1,8 @@
+[package]
+name = "parksense-tools"
+version = "0.1.0"
+edition = "2024"
+description = "Laptop-side utilities: dataset conversion, model parity check, log parsing"
+
+[dependencies]
+parksense-core = { path = "../firmware/core" }

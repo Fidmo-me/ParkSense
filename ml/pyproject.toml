@@ -1,0 +1,20 @@
+[project]
+name = "parksense-ml"
+version = "0.1.0"
+description = "Training and evaluation of fall and freezing-of-gait models"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy",
+    "pandas",
+    "scikit-learn",
+    "scipy",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+# Deep-learning stack (install on the machine that trains the model):
+train = ["torch"]
+
+[tool.ruff]
+line-length = 100
