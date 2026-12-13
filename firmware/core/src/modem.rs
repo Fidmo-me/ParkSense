@@ -1,0 +1,1574 @@
+// AI-DRAFT: written by an AI assistant. Must be reviewed and understood by the team before use.
+// Every AT command / response format below is [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ] unless stated otherwise.
+//
+//! Transport-independent AT-command layer for the SIMCom A7670E (SMS, voice call, GNSS).
+//!
+//! No UART, no clock, no allocation, no floats: command builders write into a caller-provided
+//! buffer, parsers take one received line, and the emergency sequence is a pure state machine
+//! driven by events (timeouts are inputs, the machine never reads a clock).
+//!
+//! # Sources and honesty note
+//!
+//! The official A7670E AT manual could NOT be read here (WebFetch is limited to a few domains).
+//! A search only returned the link to a copy of it (not opened):
+//! <https://www.elecrow.com/download/product/CRT01260S/A7670_AT_command_manual.pdf>
+//! [ТОЛЬКО СНИППЕТ]. What the formats below are based on:
+//!
+//! * TinyGSM library source code (it targets SIM7600 / SIM800, NOT the A7670E) [НЕ ПРОВЕРЕНО ПО
+//!   ДОКУМЕНТАЦИИ A7670E]:
+//!   - SMS: `AT+CMGF=1`, `AT+CMGS="<number>"`, wait for `>`, text, byte 0x1A, wait up to 60 s:
+//!     <https://raw.githubusercontent.com/vshymanskyy/TinyGSM/master/src/mixins/TinyGsmSMS.tpp>
+//!   - Call: `ATD<number>;`, hang up `ATH`, wait for OK/BUSY/NO ANSWER/NO CARRIER (up to 60 s):
+//!     <https://raw.githubusercontent.com/vshymanskyy/TinyGSM/master/src/mixins/TinyGsmCalling.tpp>
+//!   - GNSS (SIM7600 file): `AT+CGPS=1` / `AT+CGPS=0`, query `AT+CGNSSINFO`, field order
+//!     `mode,gps_sv,glonass_sv,beidou_sv,lat(ddmm.mmmmmm),N/S,lon(dddmm.mmmmmm),E/W,date,time,...`:
+//!     <https://raw.githubusercontent.com/vshymanskyy/TinyGSM/master/src/modems/TinyGsmClientSIM7600.h>
+//!     The same file also uses `AT+CHUP` for hang-up (an alternative to `ATH`).
+//! * Forum report for an A7670-series board [ТОЛЬКО СНИППЕТ]: `AT+CGNSSPWR=1` -> `OK`, then the
+//!   URC `+CGNSSPWR: READY!`; before a fix `AT+CGNSSINFO` returns `+CGNSSINFO: ,,,,,,,,` + `OK`:
+//!   <https://forum.arduino.cc/t/t-a7670x-gps-gnss-not-working/1119704>
+//!   Other forum posts say `AT+CGNSSPWR=1` returns ERROR on variants without GNSS
+//!   (<https://community.lilygo.cc/post/1486>) [ТОЛЬКО СНИППЕТ].
+//!
+//! # Synthetic test data
+//!
+//! All response strings in the tests are SYNTHETIC: hand-written from the sources above, not
+//! captured from a real modem. Before relying on this module they MUST be replaced / validated
+//! with real captures from the A7670E (including the exact `+CGNSSINFO` field count, coordinate
+//! padding, and what the modem answers to a cancelled `AT+CMGS`).
+//!
+//! # Injection safety
+//!
+//! Anything that reaches the UART goes through [`PhoneNumber`] / [`SmsText`] validation first:
+//! digits with an optional leading `+`, and printable ASCII (0x20..=0x7E) text. CR, LF, Ctrl-Z
+//! (0x1A), ESC (0x1B), NUL and every other control or non-ASCII byte are rejected, so user data
+//! can never terminate the command, start a new one, or end the SMS body early.
+//!
+//! Known limit: printable ASCII is not the same as the GSM 7-bit alphabet. Characters such as
+//! `@ $ _ ^ { } [ ] \ ~ |` may be mapped differently or cost two septets depending on
+//! `AT+CSCS` [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ]; the alarm texts built here only use letters, digits
+//! and `. , : - space`.
+
+use core::str;
+
+/// Shortest accepted phone number (digits only, without `+`); allows "112".
+pub const MIN_PHONE_DIGITS: usize = 3;
+/// Longest accepted phone number in digits (E.164 limit of 15 digits [НЕ ПРОВЕРЕНО]).
+pub const MAX_PHONE_DIGITS: usize = 15;
+/// Longest accepted SMS text in bytes (single 160-character GSM SMS [НЕ ПРОВЕРЕНО]).
+pub const MAX_SMS_LEN: usize = 160;
+/// Byte that terminates the SMS body (Ctrl-Z).
+pub const SMS_TERMINATOR: u8 = 0x1A;
+/// Byte that cancels SMS input while the modem waits for the body (ESC).
+pub const SMS_CANCEL: u8 = 0x1B;
+
+/// Errors of the builders and validators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModemError {
+    /// The caller-provided buffer is too small for the command.
+    BufferTooSmall,
+    /// Phone number is not `[+]` followed by 3..=15 digits.
+    InvalidPhone,
+    /// SMS text is empty or contains a byte outside printable ASCII.
+    InvalidText,
+    /// SMS text is longer than [`MAX_SMS_LEN`].
+    TextTooLong,
+}
+
+/// Validated phone number: optional leading `+`, then 3..=15 ASCII digits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhoneNumber<'a>(&'a str);
+
+impl<'a> PhoneNumber<'a> {
+    /// Validate `s` strictly. No spaces, dashes, `*`, `#`, quotes, `;` or control bytes.
+    pub fn new(s: &'a str) -> Result<Self, ModemError> {
+        let bytes = s.as_bytes();
+        let digits = match bytes.split_first() {
+            Some((b'+', rest)) => rest,
+            _ => bytes,
+        };
+        let len_ok = (MIN_PHONE_DIGITS..=MAX_PHONE_DIGITS).contains(&digits.len());
+        if len_ok && digits.iter().all(|c| c.is_ascii_digit()) {
+            Ok(Self(s))
+        } else {
+            Err(ModemError::InvalidPhone)
+        }
+    }
+
+    /// The validated text (safe to put between quotes or after `ATD`).
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// Validated SMS text: 1..=160 bytes, all printable ASCII (0x20..=0x7E).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmsText<'a>(&'a str);
+
+impl<'a> SmsText<'a> {
+    /// Validate `s` strictly (see the module docs for the injection rationale).
+    pub fn new(s: &'a str) -> Result<Self, ModemError> {
+        let bytes = s.as_bytes();
+        if bytes.is_empty() {
+            return Err(ModemError::InvalidText);
+        }
+        if bytes.len() > MAX_SMS_LEN {
+            return Err(ModemError::TextTooLong);
+        }
+        if bytes.iter().all(|c| (0x20..=0x7E).contains(c)) {
+            Ok(Self(s))
+        } else {
+            Err(ModemError::InvalidText)
+        }
+    }
+
+    /// The validated text.
+    pub fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Buffer writer
+// ---------------------------------------------------------------------------------------------
+
+struct Writer<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl<'a> Writer<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Self { buf, len: 0 }
+    }
+
+    fn put(&mut self, data: &[u8]) -> Result<(), ModemError> {
+        let end = self
+            .len
+            .checked_add(data.len())
+            .ok_or(ModemError::BufferTooSmall)?;
+        self.buf
+            .get_mut(self.len..end)
+            .ok_or(ModemError::BufferTooSmall)?
+            .copy_from_slice(data);
+        self.len = end;
+        Ok(())
+    }
+
+    fn put_uint(&mut self, mut n: u64) -> Result<(), ModemError> {
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        self.put(&tmp[i..])
+    }
+
+    /// Writes `[-]I.FFFFFFF` from degrees * 1e7.
+    fn put_coord(&mut self, e7: i32) -> Result<(), ModemError> {
+        let v = i64::from(e7);
+        if v < 0 {
+            self.put(b"-")?;
+        }
+        let abs = v.unsigned_abs();
+        self.put_uint(abs / E7)?;
+        self.put(b".")?;
+        let mut frac = abs % E7;
+        let mut digits = [b'0'; 7];
+        for slot in digits.iter_mut().rev() {
+            *slot = b'0' + (frac % 10) as u8;
+            frac /= 10;
+        }
+        self.put(&digits)
+    }
+
+    fn finish(self) -> &'a [u8] {
+        let Self { buf, len } = self;
+        &buf[..len]
+    }
+}
+
+const E7: u64 = 10_000_000;
+
+fn compose<'a>(buf: &'a mut [u8], parts: &[&[u8]]) -> Result<&'a [u8], ModemError> {
+    let mut w = Writer::new(buf);
+    for part in parts {
+        w.put(part)?;
+    }
+    Ok(w.finish())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command builders. Each returns the bytes to send (a sub-slice of `buf`).
+// ---------------------------------------------------------------------------------------------
+
+/// `ATE0\r` - switch command echo off (so echoed commands are not mistaken for responses).
+pub fn echo_off(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"ATE0\r"])
+}
+
+/// `AT+CMGF=1\r` - text-mode SMS. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E; TinyGSM uses the same]
+pub fn sms_text_mode(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CMGF=1\r"])
+}
+
+/// `AT+CMGS="<number>"\r` - start sending; the modem should answer with a `>` prompt
+/// (see [`is_sms_prompt`]); only then send [`sms_body`]. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn sms_begin<'a>(buf: &'a mut [u8], to: PhoneNumber<'_>) -> Result<&'a [u8], ModemError> {
+    compose(buf, &[b"AT+CMGS=\"", to.as_str().as_bytes(), b"\"\r"])
+}
+
+/// SMS body followed by the Ctrl-Z terminator (0x1A). Send after the `>` prompt.
+/// [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn sms_body<'a>(buf: &'a mut [u8], text: SmsText<'_>) -> Result<&'a [u8], ModemError> {
+    compose(buf, &[text.as_str().as_bytes(), &[SMS_TERMINATOR]])
+}
+
+/// Single ESC byte: abort SMS input after the `>` prompt. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn sms_cancel(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[&[SMS_CANCEL]])
+}
+
+/// `ATD<number>;\r` - voice call (the `;` selects voice). [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn dial<'a>(buf: &'a mut [u8], to: PhoneNumber<'_>) -> Result<&'a [u8], ModemError> {
+    compose(buf, &[b"ATD", to.as_str().as_bytes(), b";\r"])
+}
+
+/// `ATH\r` - hang up. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn hangup(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"ATH\r"])
+}
+
+/// `AT+CHUP\r` - alternative hang-up (used by TinyGSM for SIM7600). [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ]
+pub fn hangup_chup(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CHUP\r"])
+}
+
+/// `AT+CGNSSPWR=1\r` / `AT+CGNSSPWR=0\r` - GNSS power. Per a forum snippet the A7670 family
+/// uses this command; SIM7600 uses `AT+CGPS=1` instead. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn gnss_power(buf: &mut [u8], on: bool) -> Result<&[u8], ModemError> {
+    if on {
+        compose(buf, &[b"AT+CGNSSPWR=1\r"])
+    } else {
+        compose(buf, &[b"AT+CGNSSPWR=0\r"])
+    }
+}
+
+/// `AT+CGNSSINFO\r` - position query. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn gnss_query(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CGNSSINFO\r"])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Response parsers. Input: one received line (CR/LF/space around it is ignored).
+// ---------------------------------------------------------------------------------------------
+
+/// Final result code of a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinalResult {
+    /// `OK`
+    Ok,
+    /// `ERROR`
+    Error,
+    /// `+CME ERROR: <n>`; `None` when the code is not numeric (verbose mode) or out of range.
+    CmeError(Option<u16>),
+    /// `+CMS ERROR: <n>`; `None` as above.
+    CmsError(Option<u16>),
+    /// `NO CARRIER`
+    NoCarrier,
+    /// `BUSY`
+    Busy,
+    /// `NO ANSWER`
+    NoAnswer,
+    /// `NO DIALTONE`
+    NoDialtone,
+}
+
+fn parse_uint(s: &[u8]) -> Option<u32> {
+    if s.is_empty() || s.len() > 9 || !s.iter().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(s.iter().fold(0u32, |acc, c| acc * 10 + u32::from(c - b'0')))
+}
+
+fn parse_code(s: &[u8]) -> Option<u16> {
+    parse_uint(s.trim_ascii()).and_then(|n| u16::try_from(n).ok())
+}
+
+/// Parse a final result line. Returns `None` for any other line (echo, URC, data lines).
+/// Matching is exact: `OK` inside a longer line is not a result. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ]
+pub fn parse_final_result(line: &[u8]) -> Option<FinalResult> {
+    let l = line.trim_ascii();
+    match l {
+        b"OK" => return Some(FinalResult::Ok),
+        b"ERROR" => return Some(FinalResult::Error),
+        b"NO CARRIER" => return Some(FinalResult::NoCarrier),
+        b"BUSY" => return Some(FinalResult::Busy),
+        b"NO ANSWER" => return Some(FinalResult::NoAnswer),
+        b"NO DIALTONE" => return Some(FinalResult::NoDialtone),
+        _ => {}
+    }
+    if let Some(rest) = l.strip_prefix(b"+CME ERROR:") {
+        return Some(FinalResult::CmeError(parse_code(rest)));
+    }
+    if let Some(rest) = l.strip_prefix(b"+CMS ERROR:") {
+        return Some(FinalResult::CmsError(parse_code(rest)));
+    }
+    None
+}
+
+/// Parse `+CMGS: <mr>` (message reference). Returns `None` for anything else.
+/// [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+pub fn parse_cmgs(line: &[u8]) -> Option<u16> {
+    let rest = line.trim_ascii().strip_prefix(b"+CMGS:")?;
+    parse_code(rest)
+}
+
+/// True if the received bytes are the SMS input prompt `>` (usually `"> "` without line end).
+pub fn is_sms_prompt(data: &[u8]) -> bool {
+    data.trim_ascii() == b">"
+}
+
+/// A GNSS position in degrees * 1e7 (north and east positive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    /// Latitude, degrees * 1e7, within +-90e7.
+    pub lat_e7: i32,
+    /// Longitude, degrees * 1e7, within +-180e7.
+    pub lon_e7: i32,
+}
+
+impl Position {
+    /// Range-checked constructor. The BLE "unknown" value 0x7FFFFFFF is out of range -> `None`.
+    pub fn new(lat_e7: i32, lon_e7: i32) -> Option<Self> {
+        if lat_e7.unsigned_abs() <= 90 * 10_000_000 && lon_e7.unsigned_abs() <= 180 * 10_000_000 {
+            Some(Self { lat_e7, lon_e7 })
+        } else {
+            None
+        }
+    }
+}
+
+/// Why a line could not be parsed as a GNSS info line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseError {
+    /// The line does not start with `+CGNSSINFO:`.
+    NotGnssInfo,
+    /// Wrong field count, partly empty position fields, bad digits, bad hemisphere, out of range.
+    Malformed,
+}
+
+/// Parse a coordinate in NMEA-like `[d]ddmm.mmmm...` form plus hemisphere letter into degrees*1e7.
+/// Integer arithmetic only; digits beyond the 7th fractional digit of the minutes are truncated.
+fn parse_nmea_coord(field: &[u8], hemi: &[u8], is_lat: bool) -> Option<i32> {
+    let (pos, neg, max_deg, max_int_digits) = if is_lat {
+        (b'N', b'S', 90i64, 4usize)
+    } else {
+        (b'E', b'W', 180i64, 5usize)
+    };
+    let negative = match hemi {
+        [h] if *h == pos => false,
+        [h] if *h == neg => true,
+        _ => return None,
+    };
+    let (int_part, frac_part) = match field.iter().position(|c| *c == b'.') {
+        Some(i) => (&field[..i], &field[i + 1..]),
+        None => (field, &field[field.len()..]),
+    };
+    if int_part.len() < 3 || int_part.len() > max_int_digits {
+        return None;
+    }
+    if !frac_part.iter().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let int_val = i64::from(parse_uint(int_part)?);
+    let (deg, min) = (int_val / 100, int_val % 100);
+    if min >= 60 {
+        return None;
+    }
+    let mut frac_e7 = 0i64;
+    for i in 0..7 {
+        let d = frac_part.get(i).map_or(0, |c| i64::from(c - b'0'));
+        frac_e7 = frac_e7 * 10 + d;
+    }
+    let min_e7 = min * E7 as i64 + frac_e7;
+    // minutes -> degrees, rounded to nearest 1e-7 degree
+    let total = deg * E7 as i64 + (min_e7 + 30) / 60;
+    if total > max_deg * E7 as i64 {
+        return None;
+    }
+    let signed = if negative { -total } else { total };
+    i32::try_from(signed).ok()
+}
+
+/// Parse `+CGNSSINFO: <mode>,<gps_sv>,<glonass_sv>,<beidou_sv>,<lat>,<N/S>,<lon>,<E/W>,...`.
+///
+/// * `Ok(Some(pos))` - a fix.
+/// * `Ok(None)` - no fix: lat, N/S, lon and E/W are all empty (e.g. `+CGNSSINFO: ,,,,,,,,`).
+/// * `Err(..)` - not this line or malformed (a half-filled position is malformed, never a fix).
+///
+/// Field layout taken from TinyGSM's SIM7600 driver, NOT from the A7670E manual
+/// [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]; validate against real captures.
+pub fn parse_gnss_info(line: &[u8]) -> Result<Option<Position>, ParseError> {
+    let rest = line
+        .trim_ascii()
+        .strip_prefix(b"+CGNSSINFO:")
+        .ok_or(ParseError::NotGnssInfo)?;
+    let mut fields: [&[u8]; 8] = [&[]; 8];
+    let mut count = 0usize;
+    for part in rest.split(|c| *c == b',') {
+        if let Some(slot) = fields.get_mut(count) {
+            *slot = part.trim_ascii();
+        }
+        count += 1;
+    }
+    if count < fields.len() {
+        return Err(ParseError::Malformed);
+    }
+    let (lat, ns, lon, ew) = (fields[4], fields[5], fields[6], fields[7]);
+    let empty = [lat, ns, lon, ew].iter().filter(|f| f.is_empty()).count();
+    match empty {
+        4 => Ok(None),
+        0 => {
+            let lat_e7 = parse_nmea_coord(lat, ns, true).ok_or(ParseError::Malformed)?;
+            let lon_e7 = parse_nmea_coord(lon, ew, false).ok_or(ParseError::Malformed)?;
+            Position::new(lat_e7, lon_e7)
+                .map(Some)
+                .ok_or(ParseError::Malformed)
+        }
+        _ => Err(ParseError::Malformed),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// SMS body formatter
+// ---------------------------------------------------------------------------------------------
+
+/// Format `[-]I.FFFFFFF` (degrees from degrees*1e7) into `buf`, integer-only.
+pub fn format_coord(buf: &mut [u8], e7: i32) -> Result<&str, ModemError> {
+    let mut w = Writer::new(buf);
+    w.put_coord(e7)?;
+    ascii_str(w.finish())
+}
+
+fn ascii_str(bytes: &[u8]) -> Result<&str, ModemError> {
+    str::from_utf8(bytes).map_err(|_| ModemError::InvalidText)
+}
+
+/// Build an alarm SMS body, e.g. `"Fall detected. Position: 55.1234567,37.6543210"`, or
+/// `"Fall detected. Position unknown"` when `pos` is `None`. `headline` is validated like any
+/// SMS text; the result is guaranteed to be valid [`SmsText`] content (<= 160 bytes).
+pub fn build_alarm_sms<'a>(
+    buf: &'a mut [u8],
+    headline: &str,
+    pos: Option<Position>,
+) -> Result<&'a str, ModemError> {
+    let headline = SmsText::new(headline)?;
+    let mut w = Writer::new(buf);
+    w.put(headline.as_str().as_bytes())?;
+    match pos {
+        Some(p) => {
+            w.put(b" Position: ")?;
+            w.put_coord(p.lat_e7)?;
+            w.put(b",")?;
+            w.put_coord(p.lon_e7)?;
+        }
+        None => w.put(b" Position unknown")?,
+    }
+    let bytes = w.finish();
+    if bytes.len() > MAX_SMS_LEN {
+        return Err(ModemError::TextTooLong);
+    }
+    ascii_str(bytes)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Emergency sequence state machine
+// ---------------------------------------------------------------------------------------------
+
+/// Which command the caller must send for an [`Action::Send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// [`gnss_power`]`(true)`
+    GnssPowerOn,
+    /// [`gnss_query`]
+    GnssQuery,
+    /// [`sms_text_mode`]
+    SmsTextMode,
+    /// [`sms_begin`]; then wait for the prompt and feed [`Event::Prompt`].
+    SmsBegin,
+    /// [`sms_body`] with [`build_alarm_sms`] text.
+    SmsBody,
+    /// [`sms_cancel`]
+    SmsCancel,
+    /// [`hangup`] (before a redial)
+    Hangup,
+    /// [`dial`]
+    Dial,
+}
+
+/// Timing / retry parameters. All durations are milliseconds and are only *passed out* in
+/// actions; the machine has no clock. The defaults are PLACEHOLDERS for the team to decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SequenceConfig {
+    /// Timeout for short commands.
+    pub cmd_timeout_ms: u32,
+    /// Timeout for the SMS body result (TinyGSM waits 60 s for it).
+    pub sms_timeout_ms: u32,
+    /// Timeout for the `ATD` result (TinyGSM waits 60 s).
+    pub call_timeout_ms: u32,
+    /// Pause between GNSS queries.
+    pub fix_poll_interval_ms: u32,
+    /// Maximum number of GNSS queries before sending the SMS without coordinates.
+    /// 0 = skip GNSS entirely.
+    pub fix_max_polls: u8,
+    /// Maximum SMS attempts (0 = do not send SMS).
+    pub sms_max_attempts: u8,
+    /// Maximum call attempts (0 = do not call).
+    pub call_max_attempts: u8,
+}
+
+impl Default for SequenceConfig {
+    fn default() -> Self {
+        Self {
+            cmd_timeout_ms: 5_000,
+            sms_timeout_ms: 60_000,
+            call_timeout_ms: 60_000,
+            fix_poll_interval_ms: 2_000,
+            fix_max_polls: 15,
+            sms_max_attempts: 2,
+            call_max_attempts: 2,
+        }
+    }
+}
+
+/// Input to the state machine. Timeouts and delays are reported by the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// Begin the sequence (only valid in `Idle`).
+    Start,
+    /// A final result code was received for the command in flight ([`parse_final_result`]).
+    Final(FinalResult),
+    /// The SMS `>` prompt was received ([`is_sms_prompt`]).
+    Prompt,
+    /// A `+CGNSSINFO:` line was parsed ([`parse_gnss_info`]); `None` = no fix.
+    GnssInfo(Option<Position>),
+    /// A `+CMGS: <n>` line was parsed ([`parse_cmgs`]).
+    SmsRef(u16),
+    /// The timeout of the last [`Action::Send`] elapsed without the awaited response.
+    Timeout,
+    /// The delay requested by the last [`Action::Wait`] elapsed.
+    DelayElapsed,
+}
+
+/// Final result of the sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    /// The modem confirmed the SMS (`+CMGS`/`OK`). A timeout after the body may still have sent it.
+    pub sms_sent: bool,
+    /// The modem accepted `ATD` (call setup started); the call is not hung up by the machine.
+    pub call_placed: bool,
+    /// Position that was put in the SMS, if any.
+    pub position: Option<Position>,
+    /// Message reference reported by `+CMGS`, if any.
+    pub sms_ref: Option<u16>,
+}
+
+/// What the caller must do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Nothing to do (event ignored or only recorded).
+    None,
+    /// Send `cmd`, arm a timer of `timeout_ms`, feed [`Event::Timeout`] if it expires.
+    Send {
+        /// Command to send.
+        cmd: Command,
+        /// Time to wait for the response.
+        timeout_ms: u32,
+    },
+    /// Wait `ms`, then feed [`Event::DelayElapsed`].
+    Wait {
+        /// Delay in milliseconds.
+        ms: u32,
+    },
+    /// The sequence is over.
+    Finished(Outcome),
+}
+
+/// Internal step of the sequence (public for inspection / logging).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Not started.
+    Idle,
+    /// `GnssPowerOn` sent.
+    GnssPowering,
+    /// `GnssQuery` sent.
+    GnssQuerying,
+    /// Pause between queries.
+    GnssDelay,
+    /// `SmsTextMode` sent.
+    SmsTextMode,
+    /// `SmsBegin` sent, waiting for the prompt.
+    SmsAwaitPrompt,
+    /// `SmsBody` sent, waiting for `+CMGS` / result.
+    SmsAwaitResult,
+    /// `SmsCancel` sent.
+    SmsCancelling,
+    /// `Hangup` sent before a redial.
+    HangingUp,
+    /// `Dial` sent.
+    Dialing,
+    /// Terminal.
+    Finished,
+}
+
+/// Emergency sequence: GNSS on -> wait for fix or give up -> SMS (with coordinates when known)
+/// -> call -> finished. The SMS is sent and the call is placed even if GNSS or the SMS failed.
+#[derive(Debug, Clone, Copy)]
+pub struct EmergencySequence {
+    cfg: SequenceConfig,
+    state: State,
+    polls_done: u8,
+    sms_attempts: u8,
+    call_attempts: u8,
+    fix: Option<Position>,
+    sms_ref: Option<u16>,
+    sms_sent: bool,
+    call_placed: bool,
+}
+
+impl EmergencySequence {
+    /// New machine in `Idle`.
+    pub fn new(cfg: SequenceConfig) -> Self {
+        Self {
+            cfg,
+            state: State::Idle,
+            polls_done: 0,
+            sms_attempts: 0,
+            call_attempts: 0,
+            fix: None,
+            sms_ref: None,
+            sms_sent: false,
+            call_placed: false,
+        }
+    }
+
+    /// Current step.
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// Position obtained so far (use it for [`build_alarm_sms`] when handling `Command::SmsBody`).
+    pub fn position(&self) -> Option<Position> {
+        self.fix
+    }
+
+    fn send(&mut self, state: State, cmd: Command, timeout_ms: u32) -> Action {
+        self.state = state;
+        Action::Send { cmd, timeout_ms }
+    }
+
+    fn query_gnss(&mut self) -> Action {
+        self.send(
+            State::GnssQuerying,
+            Command::GnssQuery,
+            self.cfg.cmd_timeout_ms,
+        )
+    }
+
+    fn go_sms(&mut self) -> Action {
+        if self.sms_attempts >= self.cfg.sms_max_attempts {
+            return self.go_dial();
+        }
+        self.send(
+            State::SmsTextMode,
+            Command::SmsTextMode,
+            self.cfg.cmd_timeout_ms,
+        )
+    }
+
+    fn sms_failed(&mut self) -> Action {
+        self.sms_attempts = self.sms_attempts.saturating_add(1);
+        self.go_sms()
+    }
+
+    fn go_dial(&mut self) -> Action {
+        if self.call_attempts >= self.cfg.call_max_attempts {
+            return self.finish();
+        }
+        self.send(State::Dialing, Command::Dial, self.cfg.call_timeout_ms)
+    }
+
+    fn call_failed(&mut self) -> Action {
+        self.call_attempts = self.call_attempts.saturating_add(1);
+        if self.call_attempts >= self.cfg.call_max_attempts {
+            return self.finish();
+        }
+        // Make sure no half-open call is left before dialling again.
+        self.send(State::HangingUp, Command::Hangup, self.cfg.cmd_timeout_ms)
+    }
+
+    fn finish(&mut self) -> Action {
+        self.state = State::Finished;
+        Action::Finished(Outcome {
+            sms_sent: self.sms_sent,
+            call_placed: self.call_placed,
+            position: self.fix,
+            sms_ref: self.sms_ref,
+        })
+    }
+
+    /// Feed one event, get the next action. Events that make no sense in the current state are
+    /// ignored (`Action::None`), so stray lines cannot derail the sequence.
+    pub fn handle(&mut self, event: Event) -> Action {
+        use Event as E;
+        use FinalResult as R;
+        use State as S;
+        match (self.state, event) {
+            (S::Idle, E::Start) => {
+                if self.cfg.fix_max_polls == 0 {
+                    self.go_sms()
+                } else {
+                    self.send(
+                        S::GnssPowering,
+                        Command::GnssPowerOn,
+                        self.cfg.cmd_timeout_ms,
+                    )
+                }
+            }
+            // Even if power-on failed, GNSS may already be on: still try the query.
+            (S::GnssPowering, E::Final(_) | E::Timeout) => self.query_gnss(),
+            (S::GnssQuerying, E::GnssInfo(info)) => {
+                if info.is_some() {
+                    self.fix = info;
+                }
+                Action::None
+            }
+            (S::GnssQuerying, E::Final(_) | E::Timeout) => {
+                if self.fix.is_some() {
+                    return self.go_sms();
+                }
+                self.polls_done = self.polls_done.saturating_add(1);
+                if self.polls_done >= self.cfg.fix_max_polls {
+                    self.go_sms()
+                } else {
+                    self.state = S::GnssDelay;
+                    Action::Wait {
+                        ms: self.cfg.fix_poll_interval_ms,
+                    }
+                }
+            }
+            (S::GnssDelay, E::DelayElapsed) => self.query_gnss(),
+            (S::SmsTextMode, E::Final(R::Ok)) => self.send(
+                S::SmsAwaitPrompt,
+                Command::SmsBegin,
+                self.cfg.cmd_timeout_ms,
+            ),
+            (S::SmsTextMode, E::Final(_) | E::Timeout) => self.sms_failed(),
+            (S::SmsAwaitPrompt, E::Prompt) => {
+                self.send(S::SmsAwaitResult, Command::SmsBody, self.cfg.sms_timeout_ms)
+            }
+            (S::SmsAwaitPrompt, E::Final(_)) => self.sms_failed(),
+            (S::SmsAwaitPrompt, E::Timeout) => self.send(
+                S::SmsCancelling,
+                Command::SmsCancel,
+                self.cfg.cmd_timeout_ms,
+            ),
+            (S::SmsAwaitResult, E::SmsRef(n)) => {
+                self.sms_ref = Some(n);
+                Action::None
+            }
+            (S::SmsAwaitResult, E::Final(R::Ok)) => {
+                self.sms_sent = true;
+                self.go_dial()
+            }
+            (S::SmsAwaitResult, E::Final(_) | E::Timeout) => self.sms_failed(),
+            (S::SmsCancelling, E::Final(_) | E::Timeout) => self.sms_failed(),
+            (S::HangingUp, E::Final(_) | E::Timeout) => {
+                self.send(S::Dialing, Command::Dial, self.cfg.call_timeout_ms)
+            }
+            (S::Dialing, E::Final(R::Ok)) => {
+                self.call_placed = true;
+                self.finish()
+            }
+            (S::Dialing, E::Final(_) | E::Timeout) => self.call_failed(),
+            _ => Action::None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // NOTE: every modem response string below is SYNTHETIC (hand-written from the sources listed
+    // in the module docs), not a capture from a real A7670E.
+    use super::*;
+
+    const PHONE: &str = "+79991234567";
+
+    fn phone() -> PhoneNumber<'static> {
+        PhoneNumber::new(PHONE).unwrap()
+    }
+
+    // ---- validation ----
+
+    #[test]
+    fn phone_accepts_valid_numbers() {
+        for s in [
+            "+79991234567",
+            "89991234567",
+            "112",
+            "+112",
+            "123456789012345",
+        ] {
+            assert!(PhoneNumber::new(s).is_ok(), "{s}");
+        }
+        assert_eq!(phone().as_str(), PHONE);
+    }
+
+    #[test]
+    fn phone_rejects_hostile_and_malformed_input() {
+        let long16 = "1234567890123456";
+        let cases = [
+            "",
+            "+",
+            "12",
+            "+12",
+            long16,
+            "+1234567890123456",
+            "12+345",
+            "++79991234567",
+            " 79991234567",
+            "79991234567 ",
+            "7999-123-4567",
+            "123;ATH",
+            "123\";AT+CMGD=1,4;\"",
+            "+7999\r\nATH",
+            "+7999\rATH",
+            "123\n",
+            "123\x00456",
+            "123\x1a",
+            "123\x1b",
+            "*123#",
+            "ATD123",
+            "٣٣٣٣",             // Arabic-Indic digits
+            "＋７９９９１２３", // full-width characters
+            "+7999123456é",
+        ];
+        for s in cases {
+            assert_eq!(PhoneNumber::new(s), Err(ModemError::InvalidPhone), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn sms_text_accepts_printable_ascii() {
+        assert!(SmsText::new("Fall detected. Position: 55.1234567,37.6543210").is_ok());
+        let all: [u8; 95] = core::array::from_fn(|i| 0x20 + i as u8);
+        assert!(SmsText::new(str::from_utf8(&all).unwrap()).is_ok());
+        let max = "a".repeat(MAX_SMS_LEN);
+        assert!(SmsText::new(&max).is_ok());
+    }
+
+    #[test]
+    fn sms_text_rejects_hostile_input() {
+        assert_eq!(SmsText::new(""), Err(ModemError::InvalidText));
+        let too_long = "a".repeat(MAX_SMS_LEN + 1);
+        assert_eq!(SmsText::new(&too_long), Err(ModemError::TextTooLong));
+        let cases = [
+            "hello\r\nAT+CMGD=1,4",
+            "hello\rworld",
+            "hello\nworld",
+            "stop\x1aAT+CHUP",
+            "cancel\x1bAT",
+            "nul\0byte",
+            "tab\there",
+            "del\x7f",
+            "\x01",
+            "Привет",
+            "caf\u{e9}",
+            "emoji \u{1F6A8}",
+            "\u{85}",   // C1 control NEL
+            "\u{2028}", // line separator
+        ];
+        for s in cases {
+            assert_eq!(SmsText::new(s), Err(ModemError::InvalidText), "{s:?}");
+        }
+    }
+
+    // ---- builders ----
+
+    #[test]
+    fn builders_produce_exact_bytes() {
+        let mut b = [0u8; 64];
+        assert_eq!(echo_off(&mut b).unwrap(), b"ATE0\r");
+        assert_eq!(sms_text_mode(&mut b).unwrap(), b"AT+CMGF=1\r");
+        assert_eq!(
+            sms_begin(&mut b, phone()).unwrap(),
+            b"AT+CMGS=\"+79991234567\"\r"
+        );
+        assert_eq!(sms_cancel(&mut b).unwrap(), &[0x1B]);
+        assert_eq!(dial(&mut b, phone()).unwrap(), b"ATD+79991234567;\r");
+        assert_eq!(hangup(&mut b).unwrap(), b"ATH\r");
+        assert_eq!(hangup_chup(&mut b).unwrap(), b"AT+CHUP\r");
+        assert_eq!(gnss_power(&mut b, true).unwrap(), b"AT+CGNSSPWR=1\r");
+        assert_eq!(gnss_power(&mut b, false).unwrap(), b"AT+CGNSSPWR=0\r");
+        assert_eq!(gnss_query(&mut b).unwrap(), b"AT+CGNSSINFO\r");
+    }
+
+    #[test]
+    fn sms_body_ends_with_ctrl_z_only_once() {
+        let mut b = [0u8; 200];
+        let text = SmsText::new("Fall detected. Position unknown").unwrap();
+        let out = sms_body(&mut b, text).unwrap();
+        assert_eq!(out.last(), Some(&0x1A));
+        assert_eq!(out.iter().filter(|c| **c == 0x1A).count(), 1);
+        assert_eq!(&out[..out.len() - 1], text.as_str().as_bytes());
+    }
+
+    #[test]
+    fn builders_never_emit_injected_control_bytes() {
+        // Whatever passes validation must produce a command with exactly one CR at the very end
+        // (or the single Ctrl-Z of an SMS body) and no other control bytes.
+        let mut b = [0u8; 256];
+        for s in ["+79991234567", "112", "123456789012345"] {
+            let p = PhoneNumber::new(s).unwrap();
+            for out in [
+                sms_begin(&mut b, p).unwrap().to_vec(),
+                dial(&mut b, p).unwrap().to_vec(),
+            ] {
+                let (last, body) = out.split_last().unwrap();
+                assert_eq!(*last, b'\r');
+                assert!(body.iter().all(|c| (0x20..=0x7E).contains(c)));
+            }
+        }
+    }
+
+    #[test]
+    fn builders_report_small_buffers() {
+        let mut tiny = [0u8; 3];
+        assert_eq!(sms_text_mode(&mut tiny), Err(ModemError::BufferTooSmall));
+        assert_eq!(
+            sms_begin(&mut tiny, phone()),
+            Err(ModemError::BufferTooSmall)
+        );
+        let mut empty: [u8; 0] = [];
+        assert_eq!(hangup(&mut empty), Err(ModemError::BufferTooSmall));
+        // exact fit works, one byte less fails
+        let mut exact = [0u8; 4];
+        assert_eq!(hangup(&mut exact).unwrap(), b"ATH\r");
+        let mut short = [0u8; 3];
+        assert_eq!(hangup(&mut short), Err(ModemError::BufferTooSmall));
+        // body needs text + terminator
+        let text = SmsText::new("abc").unwrap();
+        let mut four = [0u8; 4];
+        assert_eq!(sms_body(&mut four, text).unwrap(), b"abc\x1a");
+        let mut three = [0u8; 3];
+        assert_eq!(sms_body(&mut three, text), Err(ModemError::BufferTooSmall));
+    }
+
+    // ---- final results ----
+
+    #[test]
+    fn final_results_are_parsed() {
+        use FinalResult as R;
+        assert_eq!(parse_final_result(b"OK"), Some(R::Ok));
+        assert_eq!(parse_final_result(b"\r\nOK\r\n"), Some(R::Ok));
+        assert_eq!(parse_final_result(b"ERROR\r\n"), Some(R::Error));
+        assert_eq!(
+            parse_final_result(b"+CME ERROR: 10"),
+            Some(R::CmeError(Some(10)))
+        );
+        assert_eq!(
+            parse_final_result(b"+CME ERROR:515"),
+            Some(R::CmeError(Some(515)))
+        );
+        assert_eq!(
+            parse_final_result(b"+CMS ERROR: 500"),
+            Some(R::CmsError(Some(500)))
+        );
+        assert_eq!(
+            parse_final_result(b"+CME ERROR: SIM not inserted"),
+            Some(R::CmeError(None))
+        );
+        assert_eq!(
+            parse_final_result(b"+CMS ERROR: 99999999"),
+            Some(R::CmsError(None))
+        );
+        assert_eq!(parse_final_result(b"NO CARRIER"), Some(R::NoCarrier));
+        assert_eq!(parse_final_result(b"BUSY"), Some(R::Busy));
+        assert_eq!(parse_final_result(b"NO ANSWER"), Some(R::NoAnswer));
+        assert_eq!(parse_final_result(b"NO DIALTONE"), Some(R::NoDialtone));
+    }
+
+    #[test]
+    fn non_results_are_not_final_results() {
+        for l in [
+            &b""[..],
+            b"AT+CMGF=1",
+            b"OK?",
+            b"NOT OK",
+            b"ok",
+            b"+CMGS: 5",
+            b"+CGNSSPWR: READY!",
+            b"+CME ERROR",
+            b"> ",
+            b"\x1a",
+        ] {
+            assert_eq!(parse_final_result(l), None, "{l:?}");
+        }
+    }
+
+    #[test]
+    fn cmgs_and_prompt() {
+        assert_eq!(parse_cmgs(b"+CMGS: 123\r\n"), Some(123));
+        assert_eq!(parse_cmgs(b"+CMGS:7"), Some(7));
+        assert_eq!(parse_cmgs(b"+CMGS: "), None);
+        assert_eq!(parse_cmgs(b"+CMGS: x"), None);
+        assert_eq!(parse_cmgs(b"+CMGS: 70000"), None);
+        assert_eq!(parse_cmgs(b"OK"), None);
+        assert!(is_sms_prompt(b"> "));
+        assert!(is_sms_prompt(b"\r\n> "));
+        assert!(is_sms_prompt(b">"));
+        assert!(!is_sms_prompt(b">>"));
+        assert!(!is_sms_prompt(b"OK"));
+        assert!(!is_sms_prompt(b""));
+    }
+
+    // ---- GNSS ----
+
+    #[test]
+    fn gnss_fix_is_parsed_to_e7() {
+        // SYNTHETIC: 55 deg 07.407402' N, 37 deg 39.259260' E == 55.1234567, 37.6543210
+        let line = b"+CGNSSINFO: 2,09,02,00,5507.407402,N,03739.259260,E,140324,120000.0,150.5,0.0,0.0,1.2,0.9,0.8\r\n";
+        let pos = parse_gnss_info(line).unwrap().unwrap();
+        assert_eq!(
+            pos,
+            Position {
+                lat_e7: 551_234_567,
+                lon_e7: 376_543_210
+            }
+        );
+    }
+
+    #[test]
+    fn gnss_southern_western_hemispheres_are_negative() {
+        let line = b"+CGNSSINFO: 3,05,00,00,3351.000000,S,15112.000000,W,010124,000000.0,10.0,0.0,0.0,1,1,1";
+        let pos = parse_gnss_info(line).unwrap().unwrap();
+        // 33 + 51/60 = 33.85 ; 151 + 12/60 = 151.2
+        assert_eq!(
+            pos,
+            Position {
+                lat_e7: -338_500_000,
+                lon_e7: -1_512_000_000
+            }
+        );
+    }
+
+    #[test]
+    fn gnss_no_fix_variants() {
+        assert_eq!(parse_gnss_info(b"+CGNSSINFO: ,,,,,,,,"), Ok(None));
+        assert_eq!(
+            parse_gnss_info(b"+CGNSSINFO: ,,,,,,,,,,,,,,,\r\n"),
+            Ok(None)
+        );
+        assert_eq!(parse_gnss_info(b"+CGNSSINFO:,,,,,,,,"), Ok(None));
+        // mode / satellite fields filled but position empty: still no fix
+        assert_eq!(
+            parse_gnss_info(b"+CGNSSINFO: 1,03,00,00,,,,,,,,,,,,"),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn gnss_rounding_and_precision() {
+        // minutes with fewer / more fractional digits
+        let p = |lat: &str, lon: &str| {
+            let mut s = [0u8; 128];
+            let line = format_line(&mut s, lat, lon);
+            parse_gnss_info(line).unwrap().unwrap()
+        };
+        // 0 deg 00.0006' = 1e-5 deg ->  100 e7 units ; fraction shorter than 7 digits is padded
+        assert_eq!(p("0000.0006", "00000.0006").lat_e7, 100);
+        // 0.0000001 deg = 6e-6 minutes; "0000.000006" -> 1 e7 unit
+        assert_eq!(p("0000.000006", "00000.000006").lon_e7, 1);
+        // extra digits beyond the 7th are truncated, result still rounded to nearest
+        assert_eq!(
+            p("5507.40740299999", "03739.25926099999").lat_e7,
+            551_234_567
+        );
+        // exactly 90 and 180 degrees are valid
+        let max = p("9000.000000", "18000.000000");
+        assert_eq!((max.lat_e7, max.lon_e7), (900_000_000, 1_800_000_000));
+        // no fractional part at all
+        assert_eq!(p("5500", "03700").lat_e7, 550_000_000);
+    }
+
+    fn format_line<'a>(buf: &'a mut [u8], lat: &str, lon: &str) -> &'a [u8] {
+        let w = Writer::new(buf);
+        let mut w = w;
+        w.put(b"+CGNSSINFO: 2,1,0,0,").unwrap();
+        w.put(lat.as_bytes()).unwrap();
+        w.put(b",N,").unwrap();
+        w.put(lon.as_bytes()).unwrap();
+        w.put(b",E,010124,000000.0").unwrap();
+        w.finish()
+    }
+
+    #[test]
+    fn gnss_hostile_or_malformed_lines() {
+        let bad: &[&[u8]] = &[
+            b"+CGNSSINFO: 2,09,02,00,5507.407402,N,03739.259260", // too few fields
+            b"+CGNSSINFO: 2,09,02,00,5507.407402,N,,E,x,y",       // half empty
+            b"+CGNSSINFO: 2,09,02,00,,N,03739.259260,E,x,y",      // half empty
+            b"+CGNSSINFO: 2,09,02,00,5507.407402,,03739.259260,E,x,y",
+            b"+CGNSSINFO: 2,0,0,0,5507.407402,X,03739.259260,E,x,y", // bad hemisphere
+            b"+CGNSSINFO: 2,0,0,0,5507.407402,n,03739.259260,E,x,y", // lowercase
+            b"+CGNSSINFO: 2,0,0,0,5507.407402,N,03739.259260,N,x,y", // lon with N
+            b"+CGNSSINFO: 2,0,0,0,5507.407402,E,03739.259260,E,x,y", // lat with E
+            b"+CGNSSINFO: 2,0,0,0,5507.407402,NS,03739.259260,E,x,y",
+            b"+CGNSSINFO: 2,0,0,0,9100.000000,N,03739.259260,E,x,y", // lat > 90
+            b"+CGNSSINFO: 2,0,0,0,9000.000010,N,03739.259260,E,x,y", // just above 90
+            b"+CGNSSINFO: 2,0,0,0,5507.407402,N,18000.000010,E,x,y", // just above 180
+            b"+CGNSSINFO: 2,0,0,0,5507.407402,N,18100.000000,E,x,y", // lon > 180
+            b"+CGNSSINFO: 2,0,0,0,5560.000000,N,03739.259260,E,x,y", // minutes = 60
+            b"+CGNSSINFO: 2,0,0,0,5507.4074a2,N,03739.259260,E,x,y", // letter in fraction
+            b"+CGNSSINFO: 2,0,0,0,55a7.407402,N,03739.259260,E,x,y", // letter in integer
+            b"+CGNSSINFO: 2,0,0,0,-507.407402,N,03739.259260,E,x,y", // sign
+            b"+CGNSSINFO: 2,0,0,0,57.407402,N,03739.259260,E,x,y",   // too few int digits
+            b"+CGNSSINFO: 2,0,0,0,005507.407402,N,03739.259260,E,x,y", // too many int digits
+            b"+CGNSSINFO: 2,0,0,0,5507.407.402,N,03739.259260,E,x,y", // two dots
+            b"+CGNSSINFO: 2,0,0,0,.5,N,03739.259260,E,x,y",          // no int part
+            b"+CGNSSINFO: 2,0,0,0,99999999999999999999.0,N,03739.259260,E,x,y", // huge
+        ];
+        for line in bad {
+            assert_eq!(
+                parse_gnss_info(line),
+                Err(ParseError::Malformed),
+                "{:?}",
+                str::from_utf8(line)
+            );
+        }
+        assert_eq!(parse_gnss_info(b"OK"), Err(ParseError::NotGnssInfo));
+        assert_eq!(parse_gnss_info(b""), Err(ParseError::NotGnssInfo));
+        assert_eq!(
+            parse_gnss_info(b"+CGNSSPWR: READY!"),
+            Err(ParseError::NotGnssInfo)
+        );
+        assert_eq!(
+            parse_gnss_info(b"+CGPSINFO: ,,,,,,,,"),
+            Err(ParseError::NotGnssInfo)
+        );
+    }
+
+    #[test]
+    fn position_new_checks_range_and_rejects_unknown_sentinel() {
+        assert!(Position::new(0, 0).is_some());
+        assert!(Position::new(900_000_000, 1_800_000_000).is_some());
+        assert!(Position::new(-900_000_000, -1_800_000_000).is_some());
+        assert!(Position::new(900_000_001, 0).is_none());
+        assert!(Position::new(0, 1_800_000_001).is_none());
+        assert!(Position::new(i32::MAX, i32::MAX).is_none()); // 0x7FFFFFFF = "unknown" in BLE
+        assert!(Position::new(i32::MIN, 0).is_none());
+    }
+
+    // ---- SMS text formatting ----
+
+    #[test]
+    fn coord_formatting() {
+        let mut b = [0u8; 32];
+        assert_eq!(format_coord(&mut b, 551_234_567).unwrap(), "55.1234567");
+        assert_eq!(format_coord(&mut b, 376_543_210).unwrap(), "37.6543210");
+        assert_eq!(format_coord(&mut b, 0).unwrap(), "0.0000000");
+        assert_eq!(format_coord(&mut b, 1).unwrap(), "0.0000001");
+        assert_eq!(format_coord(&mut b, -5_000_000).unwrap(), "-0.5000000");
+        assert_eq!(format_coord(&mut b, -338_500_000).unwrap(), "-33.8500000");
+        assert_eq!(format_coord(&mut b, 1_800_000_000).unwrap(), "180.0000000");
+        assert_eq!(format_coord(&mut b, i32::MIN).unwrap(), "-214.7483648");
+        assert_eq!(format_coord(&mut b, i32::MAX).unwrap(), "214.7483647");
+        let mut tiny = [0u8; 5];
+        assert_eq!(
+            format_coord(&mut tiny, 551_234_567),
+            Err(ModemError::BufferTooSmall)
+        );
+    }
+
+    #[test]
+    fn alarm_sms_text() {
+        let mut b = [0u8; 200];
+        let pos = Position::new(551_234_567, 376_543_210);
+        assert_eq!(
+            build_alarm_sms(&mut b, "Fall detected.", pos).unwrap(),
+            "Fall detected. Position: 55.1234567,37.6543210"
+        );
+        assert_eq!(
+            build_alarm_sms(&mut b, "Fall detected.", None).unwrap(),
+            "Fall detected. Position unknown"
+        );
+        let neg = Position::new(-338_500_000, -1_512_000_000);
+        let s = build_alarm_sms(&mut b, "Freezing of gait.", neg).unwrap();
+        assert_eq!(s, "Freezing of gait. Position: -33.8500000,-151.2000000");
+        // result is always valid SMS text
+        assert!(SmsText::new(s).is_ok());
+    }
+
+    #[test]
+    fn alarm_sms_rejects_bad_headline_and_small_or_oversized_output() {
+        let mut b = [0u8; 300];
+        assert_eq!(
+            build_alarm_sms(&mut b, "bad\r\nAT", None),
+            Err(ModemError::InvalidText)
+        );
+        assert_eq!(
+            build_alarm_sms(&mut b, "", None),
+            Err(ModemError::InvalidText)
+        );
+        let long = "x".repeat(150);
+        assert_eq!(
+            build_alarm_sms(&mut b, &long, Position::new(1, 1)),
+            Err(ModemError::TextTooLong)
+        );
+        let mut tiny = [0u8; 10];
+        assert_eq!(
+            build_alarm_sms(&mut tiny, "Fall detected.", None),
+            Err(ModemError::BufferTooSmall)
+        );
+    }
+
+    // ---- state machine ----
+
+    fn send(cmd: Command, timeout_ms: u32) -> Action {
+        Action::Send { cmd, timeout_ms }
+    }
+
+    fn fix() -> Position {
+        Position::new(551_234_567, 376_543_210).unwrap()
+    }
+
+    #[test]
+    fn happy_path_with_fix_after_two_polls() {
+        let cfg = SequenceConfig::default();
+        let mut s = EmergencySequence::new(cfg);
+        assert_eq!(s.state(), State::Idle);
+        assert_eq!(
+            s.handle(Event::Start),
+            send(Command::GnssPowerOn, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::GnssQuery, cfg.cmd_timeout_ms)
+        );
+        // no fix yet (empty +CGNSSINFO, then OK)
+        assert_eq!(s.handle(Event::GnssInfo(None)), Action::None);
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            Action::Wait {
+                ms: cfg.fix_poll_interval_ms
+            }
+        );
+        assert_eq!(s.state(), State::GnssDelay);
+        assert_eq!(
+            s.handle(Event::DelayElapsed),
+            send(Command::GnssQuery, cfg.cmd_timeout_ms)
+        );
+        // fix, the OK after the info line must not be mistaken for a later step's OK
+        assert_eq!(s.handle(Event::GnssInfo(Some(fix()))), Action::None);
+        assert_eq!(s.position(), Some(fix()));
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::SmsBegin, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Prompt),
+            send(Command::SmsBody, cfg.sms_timeout_ms)
+        );
+        assert_eq!(s.handle(Event::SmsRef(42)), Action::None);
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+        let done = s.handle(Event::Final(FinalResult::Ok));
+        assert_eq!(
+            done,
+            Action::Finished(Outcome {
+                sms_sent: true,
+                call_placed: true,
+                position: Some(fix()),
+                sms_ref: Some(42),
+            })
+        );
+        assert_eq!(s.state(), State::Finished);
+        // terminal: everything is ignored
+        assert_eq!(s.handle(Event::Start), Action::None);
+        assert_eq!(s.handle(Event::Timeout), Action::None);
+        assert_eq!(s.handle(Event::Final(FinalResult::Ok)), Action::None);
+    }
+
+    fn run_to_sms(s: &mut EmergencySequence) {
+        s.handle(Event::Start);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::GnssInfo(Some(fix())));
+        s.handle(Event::Final(FinalResult::Ok));
+        assert_eq!(s.state(), State::SmsTextMode);
+    }
+
+    #[test]
+    fn fix_timeout_sends_sms_without_position() {
+        let cfg = SequenceConfig {
+            fix_max_polls: 2,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg);
+        s.handle(Event::Start);
+        s.handle(Event::Final(FinalResult::Ok)); // power on ok, query 1 sent
+        s.handle(Event::GnssInfo(None));
+        assert!(matches!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            Action::Wait { .. }
+        ));
+        s.handle(Event::DelayElapsed); // query 2 sent
+        // second query times out -> polls exhausted -> SMS flow without position
+        assert_eq!(
+            s.handle(Event::Timeout),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(s.position(), None);
+    }
+
+    #[test]
+    fn gnss_power_failure_still_polls_then_continues() {
+        let cfg = SequenceConfig {
+            fix_max_polls: 1,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg);
+        s.handle(Event::Start);
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Error)),
+            send(Command::GnssQuery, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::CmeError(Some(3)))),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+    }
+
+    #[test]
+    fn gnss_can_be_skipped() {
+        let cfg = SequenceConfig {
+            fix_max_polls: 0,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg);
+        assert_eq!(
+            s.handle(Event::Start),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+    }
+
+    #[test]
+    fn sms_error_is_retried_then_call_is_still_placed() {
+        let cfg = SequenceConfig::default(); // 2 sms attempts
+        let mut s = EmergencySequence::new(cfg);
+        run_to_sms(&mut s);
+        s.handle(Event::Final(FinalResult::Ok)); // text mode ok -> SmsBegin
+        // attempt 1: +CMS ERROR instead of a prompt
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::CmsError(Some(500)))),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Prompt);
+        // attempt 2: body rejected -> attempts exhausted -> dial anyway
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Error)),
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+        let done = s.handle(Event::Final(FinalResult::Ok));
+        assert_eq!(
+            done,
+            Action::Finished(Outcome {
+                sms_sent: false,
+                call_placed: true,
+                position: Some(fix()),
+                sms_ref: None,
+            })
+        );
+    }
+
+    #[test]
+    fn prompt_timeout_cancels_input_before_retry() {
+        let cfg = SequenceConfig::default();
+        let mut s = EmergencySequence::new(cfg);
+        run_to_sms(&mut s);
+        s.handle(Event::Final(FinalResult::Ok)); // SmsBegin sent, awaiting prompt
+        assert_eq!(s.state(), State::SmsAwaitPrompt);
+        assert_eq!(
+            s.handle(Event::Timeout),
+            send(Command::SmsCancel, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(s.state(), State::SmsCancelling);
+        // cancel answered (or timed out) -> next attempt starts again with text mode
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+    }
+
+    #[test]
+    fn sms_body_timeout_counts_as_failed_attempt() {
+        let cfg = SequenceConfig {
+            sms_max_attempts: 1,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg);
+        run_to_sms(&mut s);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Prompt);
+        assert_eq!(
+            s.handle(Event::Timeout),
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+    }
+
+    #[test]
+    fn call_failure_hangs_up_and_retries_then_gives_up() {
+        let cfg = SequenceConfig {
+            sms_max_attempts: 0,
+            fix_max_polls: 0,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg);
+        // sms and gnss disabled: straight to dialling
+        assert_eq!(
+            s.handle(Event::Start),
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Busy)),
+            send(Command::Hangup, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+        // second attempt times out -> attempts exhausted -> finished, call not placed
+        assert_eq!(
+            s.handle(Event::Timeout),
+            Action::Finished(Outcome {
+                sms_sent: false,
+                call_placed: false,
+                position: None,
+                sms_ref: None,
+            })
+        );
+    }
+
+    #[test]
+    fn nothing_to_do_finishes_immediately() {
+        let cfg = SequenceConfig {
+            fix_max_polls: 0,
+            sms_max_attempts: 0,
+            call_max_attempts: 0,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg);
+        assert!(matches!(s.handle(Event::Start), Action::Finished(_)));
+    }
+
+    #[test]
+    fn stray_events_are_ignored() {
+        let mut s = EmergencySequence::new(SequenceConfig::default());
+        // before Start
+        for ev in [
+            Event::Final(FinalResult::Ok),
+            Event::Prompt,
+            Event::Timeout,
+            Event::DelayElapsed,
+            Event::SmsRef(1),
+            Event::GnssInfo(Some(fix())),
+        ] {
+            assert_eq!(s.handle(ev), Action::None);
+            assert_eq!(s.state(), State::Idle);
+        }
+        // a prompt while waiting for the GNSS power-on result does nothing
+        s.handle(Event::Start);
+        assert_eq!(s.handle(Event::Prompt), Action::None);
+        assert_eq!(s.state(), State::GnssPowering);
+        // a second Start does not restart
+        assert_eq!(s.handle(Event::Start), Action::None);
+        // a delay event while a command is in flight does nothing
+        assert_eq!(s.handle(Event::DelayElapsed), Action::None);
+    }
+
+    #[test]
+    fn end_to_end_with_builders() {
+        // Drive the machine like a real caller would, using only builders and parsers.
+        // Modem answers are SYNTHETIC.
+        let mut s = EmergencySequence::new(SequenceConfig::default());
+        let mut buf = [0u8; 256];
+        let mut sms = [0u8; 200];
+        let mut act = s.handle(Event::Start);
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            assert!(steps < 50, "sequence did not terminate");
+            act = match act {
+                Action::Finished(_) => break,
+                Action::None => panic!("stuck"),
+                Action::Wait { .. } => s.handle(Event::DelayElapsed),
+                Action::Send { cmd, .. } => match cmd {
+                    Command::GnssPowerOn => {
+                        assert_eq!(gnss_power(&mut buf, true).unwrap(), b"AT+CGNSSPWR=1\r");
+                        s.handle(Event::Final(parse_final_result(b"OK").unwrap()))
+                    }
+                    Command::GnssQuery => {
+                        assert_eq!(gnss_query(&mut buf).unwrap(), b"AT+CGNSSINFO\r");
+                        let line = b"+CGNSSINFO: 2,09,02,00,5507.407402,N,03739.259260,E,140324,120000.0,150.5,0.0,0.0,1.2,0.9,0.8";
+                        s.handle(Event::GnssInfo(parse_gnss_info(line).unwrap()));
+                        s.handle(Event::Final(FinalResult::Ok))
+                    }
+                    Command::SmsTextMode => {
+                        sms_text_mode(&mut buf).unwrap();
+                        s.handle(Event::Final(FinalResult::Ok))
+                    }
+                    Command::SmsBegin => {
+                        sms_begin(&mut buf, phone()).unwrap();
+                        assert!(is_sms_prompt(b"> "));
+                        s.handle(Event::Prompt)
+                    }
+                    Command::SmsBody => {
+                        let text =
+                            build_alarm_sms(&mut sms, "Fall detected.", s.position()).unwrap();
+                        assert_eq!(text, "Fall detected. Position: 55.1234567,37.6543210");
+                        let out = sms_body(&mut buf, SmsText::new(text).unwrap()).unwrap();
+                        assert_eq!(out.last(), Some(&SMS_TERMINATOR));
+                        s.handle(Event::SmsRef(parse_cmgs(b"+CMGS: 9").unwrap()));
+                        s.handle(Event::Final(FinalResult::Ok))
+                    }
+                    Command::Dial => {
+                        assert_eq!(dial(&mut buf, phone()).unwrap(), b"ATD+79991234567;\r");
+                        s.handle(Event::Final(FinalResult::Ok))
+                    }
+                    Command::SmsCancel | Command::Hangup => panic!("unexpected {cmd:?}"),
+                },
+            };
+        }
+        assert!(matches!(
+            act,
+            Action::Finished(Outcome {
+                sms_sent: true,
+                call_placed: true,
+                sms_ref: Some(9),
+                ..
+            })
+        ));
+    }
+}

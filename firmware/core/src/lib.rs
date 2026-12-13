@@ -4,3 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod alarm;
+pub mod balance;
+pub mod modem;
+pub mod proto;
+pub mod steps;
