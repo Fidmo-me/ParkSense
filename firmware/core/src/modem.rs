@@ -69,13 +69,21 @@ pub enum ModemError {
     BufferTooSmall,
     /// Phone number is not `[+]` followed by 3..=15 digits.
     InvalidPhone,
+    /// Phone number is an emergency-service short number. The project rule is that the device
+    /// never places automatic calls or SMS to 101/102/103/104/112/911/999 (see docs/safety.md).
+    EmergencyNumber,
     /// SMS text is empty or contains a byte outside printable ASCII.
     InvalidText,
     /// SMS text is longer than [`MAX_SMS_LEN`].
     TextTooLong,
 }
 
-/// Validated phone number: optional leading `+`, then 3..=15 ASCII digits.
+/// Short numbers of emergency services that the device must never contact automatically.
+/// AI-DRAFT: the list is a conservative choice (Russia and common international numbers), the
+/// team must confirm it with the supervisor.
+const EMERGENCY_NUMBERS: [&str; 7] = ["101", "102", "103", "104", "112", "911", "999"];
+
+/// Validated phone number: optional leading `+`, then 3..=15 ASCII digits, not an emergency number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhoneNumber<'a>(&'a str);
 
@@ -88,11 +96,13 @@ impl<'a> PhoneNumber<'a> {
             _ => bytes,
         };
         let len_ok = (MIN_PHONE_DIGITS..=MAX_PHONE_DIGITS).contains(&digits.len());
-        if len_ok && digits.iter().all(|c| c.is_ascii_digit()) {
-            Ok(Self(s))
-        } else {
-            Err(ModemError::InvalidPhone)
+        if !(len_ok && digits.iter().all(|c| c.is_ascii_digit())) {
+            return Err(ModemError::InvalidPhone);
         }
+        if EMERGENCY_NUMBERS.iter().any(|e| e.as_bytes() == digits) {
+            return Err(ModemError::EmergencyNumber);
+        }
+        Ok(Self(s))
     }
 
     /// The validated text (safe to put between quotes or after `ATD`).
@@ -818,16 +828,19 @@ mod tests {
 
     #[test]
     fn phone_accepts_valid_numbers() {
-        for s in [
-            "+79991234567",
-            "89991234567",
-            "112",
-            "+112",
-            "123456789012345",
-        ] {
+        for s in ["+79991234567", "89991234567", "123456789012345"] {
             assert!(PhoneNumber::new(s).is_ok(), "{s}");
         }
         assert_eq!(phone().as_str(), PHONE);
+    }
+
+    #[test]
+    fn phone_rejects_emergency_service_numbers() {
+        for s in [
+            "101", "102", "103", "104", "112", "+112", "911", "+911", "999",
+        ] {
+            assert_eq!(PhoneNumber::new(s), Err(ModemError::EmergencyNumber), "{s}");
+        }
     }
 
     #[test]
@@ -934,7 +947,7 @@ mod tests {
         // Whatever passes validation must produce a command with exactly one CR at the very end
         // (or the single Ctrl-Z of an SMS body) and no other control bytes.
         let mut b = [0u8; 256];
-        for s in ["+79991234567", "112", "123456789012345"] {
+        for s in ["+79991234567", "123456789012345"] {
             let p = PhoneNumber::new(s).unwrap();
             for out in [
                 sms_begin(&mut b, p).unwrap().to_vec(),

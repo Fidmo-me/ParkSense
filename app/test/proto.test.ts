@@ -116,6 +116,12 @@ test("reject unknown type 0 and 6 (even with a valid CRC)", () => {
   }
 });
 
+test("corrupted type byte with stale CRC is reported as crc (same order as Rust)", () => {
+  const raw = fromHex(FALL_HEX);
+  raw[1] = 6;
+  assert.deepEqual(decode(raw), { ok: false, error: "crc" });
+});
+
 test("reject any single-bit flip in payload or CRC", () => {
   const good = fromHex(BALANCE_HEX);
   for (let byte = 2; byte < PACKET_LEN; byte++) {

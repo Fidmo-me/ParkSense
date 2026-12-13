@@ -70,10 +70,13 @@ export function decode(bytes: Uint8Array): DecodeResult {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const version = v.getUint8(0);
   if (version !== PROTO_VERSION) return { ok: false, error: "version" };
-  const type = v.getUint8(1);
-  if (!isKnownType(type)) return { ok: false, error: "type" };
+  // Same check order as firmware/core/src/proto.rs: length, version, CRC, type.
+  // A corrupted type byte is therefore reported as "crc"; "type" means an intact packet
+  // with a type this build does not know.
   const crcStored = v.getUint16(20, true);
   if (crc16(bytes.subarray(0, 20)) !== crcStored) return { ok: false, error: "crc" };
+  const type = v.getUint8(1);
+  if (!isKnownType(type)) return { ok: false, error: "type" };
   const lat = v.getInt32(10, true);
   const lon = v.getInt32(14, true);
   return {

@@ -57,7 +57,7 @@ Minimum viable scope and the order in which features are cut if we fall behind a
  Python (ml/): data preparation, training, LOSO evaluation, model export
 ```
 
-**BLE packet.** Both devices send fixed 22-byte little-endian packets (version, type, timestamp, two values, latitude and longitude as degrees x 1e7, CRC-16/CCITT-FALSE). The format is meant to be implemented in Rust (`firmware/core/src/proto.rs`) and in TypeScript (`app/`), and both implementations are required to pass the same golden test vectors. A separate protocol document is planned (`docs/protocol.md`).
+**BLE packet.** Both devices send fixed 22-byte little-endian packets (version, type, timestamp, two values, latitude and longitude as degrees x 1e7, CRC-16/CCITT-FALSE). The format is meant to be implemented in Rust (`firmware/core/src/proto.rs`) and in TypeScript (`app/`), and both implementations are required to pass the same golden test vectors. A separate protocol document is planned (`firmware/core/PROTOCOL.md`).
 
 ## Repository layout
 

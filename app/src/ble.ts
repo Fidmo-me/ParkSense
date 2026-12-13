@@ -4,7 +4,7 @@
 // it needs a browser with Web Bluetooth (Chrome on Android/desktop, secure context: https or localhost),
 // a user gesture, and the real firmware. Nothing here proves that the BLE link works.
 //
-// OPEN QUESTIONS to agree with the firmware (docs/protocol.md is the intended place):
+// OPEN QUESTIONS to agree with the firmware (firmware/core/PROTOCOL.md is the intended place):
 //  - The UUIDs below are PLACEHOLDERS, not agreed with anyone.
 //  - One 22-byte packet per notification is assumed. The default ATT MTU of 23 bytes leaves only 20 bytes
 //    of notification payload, so either MTU negotiation must give >= 25, or the firmware must split
