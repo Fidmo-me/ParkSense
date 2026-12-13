@@ -5,8 +5,9 @@
 //
 // IMPORTANT (wording rule): this module is NOT diagnostic. The generated text may only state that
 // indicators changed and suggest discussing the trend with a doctor. No diagnosis, no treatment advice.
-// The default threshold (20 %) and minimum sample count (3) are arbitrary demo parameters,
-// NOT clinically validated [НЕ ПРОВЕРЕНО]; the team must choose/justify them.
+// The default threshold (20 %) and minimum sample count (3) were approved by the team on 2026-12-14
+// as demo parameters. They are NOT clinically validated [НЕ ПРОВЕРЕНО]; in the report describe them
+// as an arbitrary, team-chosen display rule, not as a medical threshold.
 import type { Packet } from "./proto.ts";
 import { PacketType } from "./proto.ts";
 
