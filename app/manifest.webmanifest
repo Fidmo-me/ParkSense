@@ -1,0 +1,14 @@
+{
+  "name": "ParkSense",
+  "short_name": "ParkSense",
+  "description": "AI-DRAFT: журнал событий и динамика показателей (только показ данных)",
+  "lang": "ru",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1f6feb",
+  "icons": [
+    { "src": "./icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
