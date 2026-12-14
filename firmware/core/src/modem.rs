@@ -9,10 +9,11 @@
 //!
 //! # Sources and honesty note
 //!
-//! The official A7670E AT manual could NOT be read here (WebFetch is limited to a few domains).
-//! A search only returned the link to a copy of it (not opened):
-//! <https://www.elecrow.com/download/product/CRT01260S/A7670_AT_command_manual.pdf>
-//! [ТОЛЬКО СНИППЕТ]. What the formats below are based on:
+//! Checked on 2026-12-14 against the SIMCom "A76XX Series AT Command Manual V1.12" (a family
+//! manual, it does not name the A7670E; copy read:
+//! <https://eicut.com/wp-content/uploads/2025/10/A76XX_Series_AT_Command_Manual_V1.12.pdf>)
+//! and the A76XX Sleep Mode Application Note. Results per command: `docs/research/modem-at-check.md`.
+//! Not yet checked against a real modem. The formats below were first taken from:
 //!
 //! * TinyGSM library source code (it targets SIM7600 / SIM800, NOT the A7670E) [НЕ ПРОВЕРЕНО ПО
 //!   ДОКУМЕНТАЦИИ A7670E]:
@@ -222,45 +223,52 @@ pub fn echo_off(buf: &mut [u8]) -> Result<&[u8], ModemError> {
     compose(buf, &[b"ATE0\r"])
 }
 
-/// `AT+CMGF=1\r` - text-mode SMS. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E; TinyGSM uses the same]
+/// `AT+CMGF=1\r` - text-mode SMS. [Checked: A76XX manual V1.12, 9.2.3; replies `OK`, max 9 s]
 pub fn sms_text_mode(buf: &mut [u8]) -> Result<&[u8], ModemError> {
     compose(buf, &[b"AT+CMGF=1\r"])
 }
 
 /// `AT+CMGS="<number>"\r` - start sending; the modem should answer with a `>` prompt
-/// (see [`is_sms_prompt`]); only then send [`sms_body`]. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// (see [`is_sms_prompt`]); only then send [`sms_body`]. [Checked: A76XX manual V1.12, 9.2.13;
+/// success is `+CMGS: <mr>` then `OK`, failure `ERROR` or `+CMS ERROR: <err>`, max response 40 s]
 pub fn sms_begin<'a>(buf: &'a mut [u8], to: PhoneNumber<'_>) -> Result<&'a [u8], ModemError> {
     compose(buf, &[b"AT+CMGS=\"", to.as_str().as_bytes(), b"\"\r"])
 }
 
 /// SMS body followed by the Ctrl-Z terminator (0x1A). Send after the `>` prompt.
-/// [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// [Checked: A76XX manual V1.12, 9.2.13 (`<CTRL-Z/ESC>`); 160 characters in 7-bit GSM coding]
 pub fn sms_body<'a>(buf: &'a mut [u8], text: SmsText<'_>) -> Result<&'a [u8], ModemError> {
     compose(buf, &[text.as_str().as_bytes(), &[SMS_TERMINATOR]])
 }
 
-/// Single ESC byte: abort SMS input after the `>` prompt. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// Single ESC byte: abort SMS input after the `>` prompt. [Checked: A76XX manual V1.12, 9.2.13;
+/// a cancelled send is answered with `OK`, so `OK` alone is not proof that an SMS left]
 pub fn sms_cancel(buf: &mut [u8]) -> Result<&[u8], ModemError> {
     compose(buf, &[&[SMS_CANCEL]])
 }
 
-/// `ATD<number>;\r` - voice call (the `;` selects voice). [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// `ATD<number>;\r` - voice call (the `;` is mandatory for voice). [Checked: A76XX manual V1.12,
+/// 2.2.1; success is `OK` then `VOICE CALL: BEGIN`, failure `ERROR`, `NO CARRIER` or `+CME ERROR`.
+/// `BUSY` and `NO ANSWER` exist as result codes (manual 28.1) but are not listed under `ATD`]
 pub fn dial<'a>(buf: &'a mut [u8], to: PhoneNumber<'_>) -> Result<&'a [u8], ModemError> {
     compose(buf, &[b"ATD", to.as_str().as_bytes(), b";\r"])
 }
 
-/// `ATH\r` - hang up. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// `AT+CHUP\r` - hang up a voice call. The A76XX manual (V1.12, 7.2.2) documents it as the
+/// command that cancels voice calls (max response time 9 s, replies `OK` and `VOICE CALL: END: <time>`).
 pub fn hangup(buf: &mut [u8]) -> Result<&[u8], ModemError> {
-    compose(buf, &[b"ATH\r"])
-}
-
-/// `AT+CHUP\r` - alternative hang-up (used by TinyGSM for SIM7600). [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ]
-pub fn hangup_chup(buf: &mut [u8]) -> Result<&[u8], ModemError> {
     compose(buf, &[b"AT+CHUP\r"])
 }
 
-/// `AT+CGNSSPWR=1\r` / `AT+CGNSSPWR=0\r` - GNSS power. Per a forum snippet the A7670 family
-/// uses this command; SIM7600 uses `AT+CGPS=1` instead. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// `ATH\r` - hang up, but per the A76XX manual (V1.12, 2.2.3) it ends a voice call only after
+/// `AT+CVHU=0`; with the other mode it is ignored and the modem still answers `OK`. Prefer [`hangup`].
+pub fn hangup_ath(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"ATH\r"])
+}
+
+/// `AT+CGNSSPWR=1\r` / `AT+CGNSSPWR=0\r` - GNSS power; SIM7600 uses `AT+CGPS=1` instead.
+/// [Checked: A76XX manual V1.12, 24.2.1; replies `OK`, then the URC `+CGNSSPWR: READY!` when GNSS
+/// works (about 9 s on some chips); `AT+CGNSSINFO` is valid only after that URC]
 pub fn gnss_power(buf: &mut [u8], on: bool) -> Result<&[u8], ModemError> {
     if on {
         compose(buf, &[b"AT+CGNSSPWR=1\r"])
@@ -269,7 +277,8 @@ pub fn gnss_power(buf: &mut [u8], on: bool) -> Result<&[u8], ModemError> {
     }
 }
 
-/// `AT+CGNSSINFO\r` - position query. [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// `AT+CGNSSINFO\r` - position query. [Checked: A76XX manual V1.12, 24.2.12; the field layout is
+/// ambiguous there, see [`parse_gnss_info`]]
 pub fn gnss_query(buf: &mut [u8]) -> Result<&[u8], ModemError> {
     compose(buf, &[b"AT+CGNSSINFO\r"])
 }
@@ -333,7 +342,7 @@ pub fn parse_final_result(line: &[u8]) -> Option<FinalResult> {
 }
 
 /// Parse `+CMGS: <mr>` (message reference). Returns `None` for anything else.
-/// [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]
+/// [Checked: A76XX manual V1.12, 9.2.13]
 pub fn parse_cmgs(line: &[u8]) -> Option<u16> {
     let rest = line.trim_ascii().strip_prefix(b"+CMGS:")?;
     parse_code(rest)
@@ -416,20 +425,30 @@ fn parse_nmea_coord(field: &[u8], hemi: &[u8], is_lat: bool) -> Option<i32> {
     i32::try_from(signed).ok()
 }
 
-/// Parse `+CGNSSINFO: <mode>,<gps_sv>,<glonass_sv>,<beidou_sv>,<lat>,<N/S>,<lon>,<E/W>,...`.
+/// Number of leading fields [`parse_gnss_info`] looks at (up to and including the E/W field of the
+/// widest layout).
+const GNSS_FIELDS: usize = 9;
+
+/// Parse a `+CGNSSINFO:` line into a position.
 ///
 /// * `Ok(Some(pos))` - a fix.
-/// * `Ok(None)` - no fix: lat, N/S, lon and E/W are all empty (e.g. `+CGNSSINFO: ,,,,,,,,`).
+/// * `Ok(None)` - no fix: no hemisphere letter and no coordinate in the position fields
+///   (e.g. `+CGNSSINFO:,,,,,,,,,,,,,,,`); satellite counts may still be filled.
 /// * `Err(..)` - not this line or malformed (a half-filled position is malformed, never a fix).
 ///
-/// Field layout taken from TinyGSM's SIM7600 driver, NOT from the A7670E manual
-/// [НЕ ПРОВЕРЕНО ПО ДОКУМЕНТАЦИИ A7670E]; validate against real captures.
+/// The A76XX manual (V1.12, 24.2.12) describes three layouts that differ in how many satellite
+/// counts precede the latitude: its example has three (`mode,gps,bds,glo,lat,N/S,lon,E/W,...`), its
+/// field list for the "foreign version" has four (`mode,gps,bds,glo,gal,lat,...`) and its note for
+/// the "domestic version" has two. Which one an A7670E sends is not settled by the document, so
+/// the parser does not hard-code an index: the `N`/`S` field (one of fields 4..=6) marks the
+/// position, the latitude is the field before it and the longitude and `E`/`W` follow. Validate
+/// against a real capture.
 pub fn parse_gnss_info(line: &[u8]) -> Result<Option<Position>, ParseError> {
     let rest = line
         .trim_ascii()
         .strip_prefix(b"+CGNSSINFO:")
         .ok_or(ParseError::NotGnssInfo)?;
-    let mut fields: [&[u8]; 8] = [&[]; 8];
+    let mut fields: [&[u8]; GNSS_FIELDS] = [&[]; GNSS_FIELDS];
     let mut count = 0usize;
     for part in rest.split(|c| *c == b',') {
         if let Some(slot) = fields.get_mut(count) {
@@ -437,21 +456,30 @@ pub fn parse_gnss_info(line: &[u8]) -> Result<Option<Position>, ParseError> {
         }
         count += 1;
     }
-    if count < fields.len() {
+    if count < GNSS_FIELDS {
         return Err(ParseError::Malformed);
     }
-    let (lat, ns, lon, ew) = (fields[4], fields[5], fields[6], fields[7]);
-    let empty = [lat, ns, lon, ew].iter().filter(|f| f.is_empty()).count();
-    match empty {
-        4 => Ok(None),
-        0 => {
+    match (4..=6).find(|&i| matches!(fields[i], b"N" | b"S")) {
+        Some(k) => {
+            let (lat, ns, lon, ew) = (fields[k - 1], fields[k], fields[k + 1], fields[k + 2]);
             let lat_e7 = parse_nmea_coord(lat, ns, true).ok_or(ParseError::Malformed)?;
             let lon_e7 = parse_nmea_coord(lon, ew, false).ok_or(ParseError::Malformed)?;
             Position::new(lat_e7, lon_e7)
                 .map(Some)
                 .ok_or(ParseError::Malformed)
         }
-        _ => Err(ParseError::Malformed),
+        // No N/S letter. Satellite counts are plain digits, so a letter or a decimal point in the
+        // position area means a damaged position, not "no fix".
+        None => {
+            let damaged = fields[3..GNSS_FIELDS]
+                .iter()
+                .any(|f| f.iter().any(|c| c.is_ascii_alphabetic() || *c == b'.'));
+            if damaged {
+                Err(ParseError::Malformed)
+            } else {
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -526,7 +554,8 @@ pub enum Command {
 /// actions; the machine has no clock. The defaults are PLACEHOLDERS for the team to decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SequenceConfig {
-    /// Timeout for short commands.
+    /// Timeout for short commands. The A76XX manual gives 9000 ms as the max response time of
+    /// `AT+CMGF`, `AT+CHUP`, `AT+CGNSSPWR` and `AT+CGNSSINFO`, so the default must not be lower.
     pub cmd_timeout_ms: u32,
     /// Timeout for the SMS body result (TinyGSM waits 60 s for it).
     pub sms_timeout_ms: u32,
@@ -546,7 +575,7 @@ pub struct SequenceConfig {
 impl Default for SequenceConfig {
     fn default() -> Self {
         Self {
-            cmd_timeout_ms: 5_000,
+            cmd_timeout_ms: 9_000,
             sms_timeout_ms: 60_000,
             call_timeout_ms: 60_000,
             fix_poll_interval_ms: 2_000,
@@ -925,8 +954,8 @@ mod tests {
         );
         assert_eq!(sms_cancel(&mut b).unwrap(), &[0x1B]);
         assert_eq!(dial(&mut b, phone()).unwrap(), b"ATD+79991234567;\r");
-        assert_eq!(hangup(&mut b).unwrap(), b"ATH\r");
-        assert_eq!(hangup_chup(&mut b).unwrap(), b"AT+CHUP\r");
+        assert_eq!(hangup(&mut b).unwrap(), b"AT+CHUP\r");
+        assert_eq!(hangup_ath(&mut b).unwrap(), b"ATH\r");
         assert_eq!(gnss_power(&mut b, true).unwrap(), b"AT+CGNSSPWR=1\r");
         assert_eq!(gnss_power(&mut b, false).unwrap(), b"AT+CGNSSPWR=0\r");
         assert_eq!(gnss_query(&mut b).unwrap(), b"AT+CGNSSINFO\r");
@@ -971,9 +1000,9 @@ mod tests {
         let mut empty: [u8; 0] = [];
         assert_eq!(hangup(&mut empty), Err(ModemError::BufferTooSmall));
         // exact fit works, one byte less fails
-        let mut exact = [0u8; 4];
-        assert_eq!(hangup(&mut exact).unwrap(), b"ATH\r");
-        let mut short = [0u8; 3];
+        let mut exact = [0u8; 8];
+        assert_eq!(hangup(&mut exact).unwrap(), b"AT+CHUP\r");
+        let mut short = [0u8; 7];
         assert_eq!(hangup(&mut short), Err(ModemError::BufferTooSmall));
         // body needs text + terminator
         let text = SmsText::new("abc").unwrap();
@@ -1068,6 +1097,35 @@ mod tests {
     }
 
     #[test]
+    fn gnss_manual_example_line_is_parsed() {
+        // The example printed in the A76XX manual V1.12, 24.2.12 (three satellite counts).
+        let line = b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,091918.00,32.9,0.0,255.0,1.1,0.8,0.7\r\n";
+        let pos = parse_gnss_info(line).unwrap().unwrap();
+        // 31 + 13.330650/60 = 31.2221775 ; 121 + 21.262554/60 = 121.3543759
+        assert_eq!(
+            pos,
+            Position {
+                lat_e7: 312_221_775,
+                lon_e7: 1_213_543_759
+            }
+        );
+    }
+
+    #[test]
+    fn gnss_layouts_with_two_and_four_satellite_counts_are_parsed() {
+        // SYNTHETIC, built from the manual's field lists: four counts (gps, bds, glo, gal)
+        let four = b"+CGNSSINFO: 2,09,05,00,03,5507.407402,N,03739.259260,E,140324,120000.00,150.5,0.0,0.0,1.2,0.9,0.8";
+        // two counts (domestic version note: gps, bds)
+        let two = b"+CGNSSINFO: 2,09,05,5507.407402,N,03739.259260,E,140324,120000.00,150.5,0.0,0.0,1.2,0.9,0.8,07";
+        let expected = Position {
+            lat_e7: 551_234_567,
+            lon_e7: 376_543_210,
+        };
+        assert_eq!(parse_gnss_info(four).unwrap(), Some(expected));
+        assert_eq!(parse_gnss_info(two).unwrap(), Some(expected));
+    }
+
+    #[test]
     fn gnss_southern_western_hemispheres_are_negative() {
         let line = b"+CGNSSINFO: 3,05,00,00,3351.000000,S,15112.000000,W,010124,000000.0,10.0,0.0,0.0,1,1,1";
         let pos = parse_gnss_info(line).unwrap().unwrap();
@@ -1084,6 +1142,14 @@ mod tests {
     #[test]
     fn gnss_no_fix_variants() {
         assert_eq!(parse_gnss_info(b"+CGNSSINFO: ,,,,,,,,"), Ok(None));
+        // the no-fix example in the manual (16 empty fields) and one more field
+        assert_eq!(parse_gnss_info(b"+CGNSSINFO:,,,,,,,,,,,,,,,"), Ok(None));
+        assert_eq!(parse_gnss_info(b"+CGNSSINFO:,,,,,,,,,,,,,,,,"), Ok(None));
+        // four satellite counts filled, no position
+        assert_eq!(
+            parse_gnss_info(b"+CGNSSINFO: 1,03,01,00,02,,,,,,,,,,,,"),
+            Ok(None)
+        );
         assert_eq!(
             parse_gnss_info(b"+CGNSSINFO: ,,,,,,,,,,,,,,,\r\n"),
             Ok(None)
