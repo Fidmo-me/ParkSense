@@ -16,9 +16,14 @@ $fn = 40;
 // ---------------------------------------------------------------------------
 // COMPONENT DIMENSIONS (assumptions, mm). Sources: docs/hardware/dimensions.md
 // ---------------------------------------------------------------------------
-// Li-Po 1200 mAh. Source: listing for a 603450 cell (6 x 34 x 50 mm, 1200 mAh), ebay.com/itm/113732015124
-// (snippet only). A 1200 mAh cell may also be 5 mm thick or 65x35.5 mm: [NOT VERIFIED], measure the real cell.
-batt_l = 50;  batt_w = 34;  batt_t = 6;
+// Li-Po 1200 mAh, cell type 802260 from the team's parts list (docs/bom.md, belt item 6).
+// Usual Li-Po naming TTWWLL: 8.0 mm thick, 22 mm wide, 60 mm long [NOT VERIFIED for this listing:
+// measure the real cell with calipers, allow for swelling]. Before 2026-12-14 the model used a
+// 603450 cell (6 x 34 x 50 mm), which is not what the team ordered.
+batt_l = 60;  batt_w = 22;  batt_t = 8;
+// The protection board and the wires at the tab end usually add a few mm of length.
+// Placeholder [NOT VERIFIED]: measure the real cell including its protection board.
+batt_pcb_l = 4;
 // Seeed XIAO ESP32-S3: 21 x 17.8 mm (Seeed kit datasheet; other sources say 17.5 mm).
 xiao_l = 21;  xiao_w = 17.8;
 xiao_pcb = 1.2;        // PCB thickness: [NOT VERIFIED]
@@ -65,7 +70,7 @@ motor_ring_t = 1.2;
 // ---------------------------------------------------------------------------
 // DERIVED LAYOUT
 // ---------------------------------------------------------------------------
-bp_l = batt_l + 2*clr;  bp_w = batt_w + 2*clr;     // battery pocket
+bp_l = batt_l + batt_pcb_l + 2*clr;  bp_w = batt_w + 2*clr;  // battery pocket (cell + protection board)
 mp_l = modem_l + 2*clr; mp_w = modem_w + 2*clr;    // modem pocket
 xp_l = xiao_l + 2*clr;  xp_w = xiao_w + 2*clr;     // XIAO pocket
 ap_l = ant_l + 2*clr;   ap_w = ant_w + 2*clr;      // antenna bay
@@ -219,7 +224,7 @@ module lid() {
 // GHOSTS (assembly view only; not exported)
 // ---------------------------------------------------------------------------
 module ghosts() {
-    %translate([x_batt - batt_l/2, yB - batt_w/2, z_c]) cube([batt_l, batt_w, batt_t]);
+    %translate([x_batt - bp_l/2 + clr, yB - batt_w/2, z_c]) cube([batt_l + batt_pcb_l, batt_w, batt_t]);
     %translate([x_modem - modem_l/2, yB - modem_w/2, z_c]) cube([modem_l, modem_w, modem_h]);
     %translate([x_xiao - xiao_l/2, yA - xiao_w/2, z_c + xiao_standoff]) cube([xiao_l, xiao_w, xiao_pcb]);
     %translate([x_xiao - xiao_l/2 - 0.3, yA - xiao_usb_w/2, z_c + xiao_standoff + xiao_pcb]) cube([6, xiao_usb_w, xiao_usb_h]);
