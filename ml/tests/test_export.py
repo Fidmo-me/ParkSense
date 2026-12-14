@@ -61,7 +61,9 @@ def test_layout_of_a_tiny_file_matches_the_spec():
     # 24 header + 52 layer entry + 4 data + (24 vector header + 4 input + 4 output) + 4 CRC
     assert len(buf) == 24 + 52 + 4 + 32 + 4 == 116
     assert buf[:4] == b"PSML"
-    magic, version, flags, n_layers, n_vec, vec_off, file_len = struct.unpack_from("<4sHHIIII", buf)
+    _magic, version, flags, n_layers, n_vec, vec_off, file_len = struct.unpack_from(
+        "<4sHHIIII", buf
+    )
     assert (version, flags, n_layers, n_vec, vec_off, file_len) == (1, 0, 1, 1, 80, 116)
     assert buf[24:40] == b"fc1" + b"\x00" * 13  # name, NUL padded
     assert buf[40:42] == bytes([DTYPE_INT8, 2])  # dtype, ndim
