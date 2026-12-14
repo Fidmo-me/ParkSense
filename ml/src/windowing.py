@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -176,6 +177,33 @@ class WindowSet:
             subject_ids=np.concatenate([s.subject_ids for s in sets]),
             starts=np.concatenate([s.starts for s in sets]),
             channels=channels,
+        )
+
+
+def save_windowset(ws: WindowSet, path: str | Path) -> None:
+    """Save ``ws`` to an ``.npz`` file that loads without pickle.
+
+    Subject ids are stored as strings, so integer ids come back as strings (``7`` -> ``"7"``).
+    """
+    np.savez(
+        path,
+        windows=ws.windows,
+        labels=ws.labels,
+        subject_ids=np.array([str(s) for s in ws.subject_ids.tolist()], dtype=np.str_),
+        starts=ws.starts,
+        channels=np.array(ws.channels, dtype=np.str_),
+    )
+
+
+def load_windowset(path: str | Path) -> WindowSet:
+    """Load a set written by ``save_windowset`` (pickle is never enabled)."""
+    with np.load(path, allow_pickle=False) as z:
+        return WindowSet(
+            windows=z["windows"],
+            labels=z["labels"],
+            subject_ids=np.array(z["subject_ids"].tolist(), dtype=object),
+            starts=z["starts"],
+            channels=tuple(z["channels"].tolist()),
         )
 
 
