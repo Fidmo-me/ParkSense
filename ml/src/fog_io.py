@@ -4,10 +4,10 @@
 File-format plumbing only. It deliberately does NOT decide anything the team has to decide
 (rule A3.3 and the TODOs in ``preprocess.py``):
 
-* no unit conversion. The dataset's ``README.txt`` does not state units, and the numbers
-  differ between the two file families (resting vertical acceleration is about -9.5 in a
-  tdcsfog file and about -1.0 in a defog file, checked on one file each on 2026-12-14).
-  Do not assume the units: find them in the competition description or the paper first;
+* no unit conversion. The dataset's ``README.txt`` does not state units, so they were
+  measured on 2026-12-14 (``docs/research/imu-axes.md``, section 3.5): the median length of
+  the acceleration vector per file is about 9.7 in tdcsfog files (m/s^2) and about 1.0 in
+  defog and notype files (g). Convert in the pipeline (tdcsfog / 9.80665 gives g), not here;
 * no choice of channels, no axis mapping, no resampling (the two families have different
   rates), no windowing, no label merging, no handling of the ``Valid`` and ``Task`` flags.
 
