@@ -1,0 +1,170 @@
+# AI-DRAFT: written by an AI assistant (Claude Code), must be reviewed by the team (rule A3.3).
+# ParkSense belt module, prototype enclosure in Sculta-Pipe (sculta-3d 0.4.6).
+# STATUS: UNVERIFIED FIT. Sizes marked PLACEHOLDER are guesses: measure the real parts first
+# (docs/hardware/dimensions.md). Station parts were dropped from the project on 2026-12-14.
+#
+# Axes: X along the belt, Y across the belt, Z up (away from the body). Z = 0 is the belt-side face.
+# Parts: base, lid (printable, PETG) and g_* ghosts (components, for the assembly view only).
+# Build: see hardware/sculta/README.md
+units("mm")
+
+# ---- components (mm) -------------------------------------------------------------
+# Li-Po 802260 from the order: name code = 8.0 x 22 x 60 mm. NOT VERIFIED, measure.
+batt_l = 60
+batt_w = 22
+batt_t = 8
+# A7670E 4G+GPS board from Ozon: size unknown. PLACEHOLDER.
+modem_l = 43
+modem_w = 37
+modem_h = 8
+# Seeed XIAO ESP32-S3: 21 x 17.8 mm (Seeed). PCB and USB-C height NOT VERIFIED.
+xiao_l = 21
+xiao_w = 17.8
+xiao_pcb = 1.2
+usb_w = 9
+usb_h = 3.2
+# TP4056 USB-C charger board with protection: size unknown. PLACEHOLDER.
+chg_l = 28
+chg_w = 17
+chg_h = 4
+# DRV2605L board: size unknown. PLACEHOLDER.
+drv_l = 20
+drv_w = 18
+# IMU module 601N1 ICM-42688: size unknown. PLACEHOLDER.
+imu_l = 20
+imu_w = 16
+# Active buzzer 12 x 9.5 mm (listing in the order).
+buz_d = 12
+buz_h = 9.5
+# 3 V ERM mini vibration motor: size unknown, coin 10 x 2.7 mm assumed. PLACEHOLDER.
+mot_d = 10
+mot_t = 2.7
+# Active GPS ceramic antenna 25 x 25 mm (listing); thickness 4 mm assumed.
+gps_l = 25
+gps_t = 4
+# LTE PCB antenna: size unknown. PLACEHOLDER flat strip.
+ant_l = 45
+ant_w = 12
+# 24 mm arcade button with light: hole 24.5 mm assumed, body depth below the lid 22 mm PLACEHOLDER.
+btn_hole_d = 24.5
+btn_depth = 22
+# Belt ~50 mm wide, 4 mm thick (assumption).
+belt_w = 50
+belt_t = 4
+
+# ---- design parameters (our choices) ---------------------------------------------
+clr = 0.6
+gap = 3
+edge = 2
+wall = 2.6
+floor_t = 2.6
+lid_t = 3
+back_t = 2.5
+belt_clr = 2
+rail_t = 4
+ear_r = 5.5
+pilot_r = 1.3
+hole_r = 1.7
+head_r = 3.2
+head_depth = 2.2
+lip_h = 3
+lip_t = 1.5
+lip_clr = 0.3
+fr_t = 1.2
+fr_h = 2.5
+
+# ---- layout -----------------------------------------------------------------------
+def mx(a=0, b=0) = (a + b + abs(a - b)) / 2
+# Row B (-Y): battery, and above it a strip with buzzer and motor; then the modem.
+# Row A (+Y): XIAO (USB-C to -X wall), IMU, DRV2605L, charger (USB-C to +X wall).
+bp_l = batt_l + 2*clr
+bp_w = batt_w + 2*clr
+mp_l = modem_l + 2*clr
+mp_w = modem_w + 2*clr
+rowB_h = mx(mp_w, bp_w + gap + buz_d + 2*clr + 2*fr_t)
+rowB_l = bp_l + mp_l + 3*gap
+xp_l = xiao_l + 2*clr
+xp_w = xiao_w + 2*clr
+cp_l = chg_l + 2*clr
+cp_w = chg_w + 2*clr
+dp_l = drv_l + 2*clr
+dp_w = drv_w + 2*clr
+ip_l = imu_l + 2*clr
+ip_w = imu_w + 2*clr
+rowA_h = mx(mx(xp_w, cp_w), mx(dp_w, ip_w))
+rowA_l = xp_l + ip_l + dp_l + cp_l + 3*gap + 1
+L = mx(rowA_l, rowB_l)
+W = edge + rowB_h + gap + rowA_h + edge
+H = btn_depth + batt_t + 2
+Lo = L + 2*wall
+Wo = W + 2*wall
+z_f0 = back_t + belt_t + belt_clr
+z_c = z_f0 + floor_t
+z_top = z_c + H
+yB = -W/2 + edge + rowB_h/2
+yA = W/2 - edge - rowA_h/2
+x_batt = -L/2 + gap + bp_l/2
+y_batt = -W/2 + edge + bp_w/2
+x_modem = L/2 - gap - mp_l/2
+x_xiao = -L/2 + 0.5 + xp_l/2
+x_imu = x_xiao + xp_l/2 + gap + ip_l/2
+x_drv = x_imu + ip_l/2 + gap + dp_l/2
+x_chg = L/2 - 0.5 - cp_l/2
+y_strip = y_batt + bp_w/2 + gap + (buz_d + 2*clr)/2 + fr_t
+x_buz = x_batt - bp_l/4
+x_mot = x_batt + bp_l/4
+x_btn = x_batt
+# shifted 3 mm off the battery centre so the nut boss stays inside the cavity
+y_btn = y_batt + 3
+boss_r = btn_hole_d/2 + 3
+x_gps = x_modem
+y_gps = yB
+ex = Lo/2
+ey = Wo/2
+hb = z_top - z_f0
+
+# ---- base -------------------------------------------------------------------------
+base = box(Lo, Wo, hb, at=(0, 0, z_f0 + hb/2))
+  | add(cyl(ear_r, hb, segs=40), at=[(ex, ey, z_f0 + hb/2), (-ex, ey, z_f0 + hb/2), (ex, -ey, z_f0 + hb/2), (-ex, -ey, z_f0 + hb/2)])
+  | add(box(Lo, belt_w + belt_clr + 2*rail_t, back_t), at=(0, 0, back_t/2))
+  | add(box(Lo, rail_t, z_f0 + 0.2), at=[(0, (belt_w + belt_clr + rail_t)/2, z_f0/2), (0, -(belt_w + belt_clr + rail_t)/2, z_f0/2)])
+  | cut(box(L, W, H + 1), at=(0, 0, z_c + (H + 1)/2))
+  | cut(cyl(pilot_r, 14, segs=24), at=[(ex, ey, z_top - 6), (-ex, ey, z_top - 6), (ex, -ey, z_top - 6), (-ex, -ey, z_top - 6)])
+  | cut(box(wall + 3, usb_w + 1.6, usb_h + 1.6), at=(-L/2 - wall/2, yA, z_c + 2 + xiao_pcb + usb_h/2))
+  | cut(box(wall + 3, usb_w + 1.6, usb_h + 1.6), at=(L/2 + wall/2, yA, z_c + 2 + chg_h/2 + 1))
+  | add(box(bp_l + 2*fr_t, bp_w + 2*fr_t, fr_h) | cut(box(bp_l, bp_w, fr_h + 2)), at=(x_batt, y_batt, z_c + fr_h/2 - 0.2))
+  | add(box(mp_l + 2*fr_t, mp_w + 2*fr_t, fr_h) | cut(box(mp_l, mp_w, fr_h + 2)), at=(x_modem, yB, z_c + fr_h/2 - 0.2))
+  | add(box(xp_l + 2*fr_t, xp_w + 2*fr_t, 2 + fr_h) | cut(box(xp_l, xp_w, 2 + fr_h + 2)), at=(x_xiao, yA, z_c + (2 + fr_h)/2 - 0.2))
+  | add(box(xp_l - 2, xp_w - 2, 2), at=(x_xiao, yA, z_c + 0.8))
+  | add(box(ip_l + 2*fr_t, ip_w + 2*fr_t, fr_h) | cut(box(ip_l, ip_w, fr_h + 2)), at=(x_imu, yA, z_c + fr_h/2 - 0.2))
+  | add(box(dp_l + 2*fr_t, dp_w + 2*fr_t, fr_h) | cut(box(dp_l, dp_w, fr_h + 2)), at=(x_drv, yA, z_c + fr_h/2 - 0.2))
+  | add(box(cp_l + 2*fr_t, cp_w + 2*fr_t, 2 + fr_h) | cut(box(cp_l, cp_w, 2 + fr_h + 2)), at=(x_chg, yA, z_c + (2 + fr_h)/2 - 0.2))
+  | add(box(cp_l - 2, cp_w - 2, 2), at=(x_chg, yA, z_c + 0.8))
+  | add(pipe(buz_d/2 + clr + fr_t, buz_d/2 + clr, 4), at=(x_buz, y_strip, z_c + 1.8))
+  | add(pipe(mot_d/2 + clr + fr_t, mot_d/2 + clr, mot_t + 1), at=(x_mot, y_strip, z_c + (mot_t + 1)/2 - 0.2))
+  | mat("petg_base", color=(0.18, 0.42, 0.62))
+
+# ---- lid --------------------------------------------------------------------------
+lid = box(Lo, Wo, lid_t, at=(0, 0, z_top + lid_t/2))
+  | add(cyl(ear_r, lid_t, segs=40), at=[(ex, ey, z_top + lid_t/2), (-ex, ey, z_top + lid_t/2), (ex, -ey, z_top + lid_t/2), (-ex, -ey, z_top + lid_t/2)])
+  | add(box(L - 2*lip_clr, W - 2*lip_clr, lip_h + 0.2) | cut(box(L - 2*lip_clr - 2*lip_t, W - 2*lip_clr - 2*lip_t, lip_h + 2)), at=(0, 0, z_top - lip_h/2 + 0.1))
+  | add(cyl(boss_r, 3.2, segs=48), at=(x_btn, y_btn, z_top - 1.5))
+  | add(box(gps_l + 2*clr + 2*fr_t, gps_l + 2*clr + 2*fr_t, gps_t + 1.5) | cut(box(gps_l + 2*clr, gps_l + 2*clr, gps_t + 4)), at=(x_gps, y_gps, z_top - (gps_t + 1.5)/2 + 0.1))
+  | cut(cyl(btn_hole_d/2, 20, segs=64), at=(x_btn, y_btn, z_top))
+  | cut(cyl(hole_r, 20, segs=24), at=[(ex, ey, z_top), (-ex, ey, z_top), (ex, -ey, z_top), (-ex, -ey, z_top)])
+  | cut(cyl(head_r, head_depth + 1, segs=24), at=[(ex, ey, z_top + lid_t - head_depth/2 + 0.5), (-ex, ey, z_top + lid_t - head_depth/2 + 0.5), (ex, -ey, z_top + lid_t - head_depth/2 + 0.5), (-ex, -ey, z_top + lid_t - head_depth/2 + 0.5)])
+  | mat("petg_lid", color=(0.85, 0.87, 0.9))
+
+# ---- ghosts (not printed) ---------------------------------------------------------
+g_battery = box(batt_l, batt_w, batt_t, at=(x_batt, y_batt, z_c + batt_t/2)) | color(0.75, 0.6, 0.2)
+g_modem = box(modem_l, modem_w, modem_h, at=(x_modem, yB, z_c + modem_h/2)) | color(0.1, 0.45, 0.2)
+g_xiao = box(xiao_l, xiao_w, xiao_pcb, at=(x_xiao, yA, z_c + 2 + xiao_pcb/2)) | color(0.1, 0.1, 0.12)
+g_charger = box(chg_l, chg_w, chg_h, at=(x_chg, yA, z_c + 2 + chg_h/2)) | color(0.15, 0.3, 0.7)
+g_drv = box(drv_l, drv_w, 3, at=(x_drv, yA, z_c + 1.5)) | color(0.55, 0.1, 0.5)
+g_imu = box(imu_l, imu_w, 2, at=(x_imu, yA, z_c + 1)) | color(0.8, 0.2, 0.2)
+g_buzzer = cyl(buz_d/2, buz_h, segs=32, at=(x_buz, y_strip, z_c + buz_h/2)) | color(0.05, 0.05, 0.05)
+g_motor = cyl(mot_d/2, mot_t, segs=32, at=(x_mot, y_strip, z_c + mot_t/2)) | color(0.7, 0.7, 0.72)
+g_gps = box(gps_l, gps_l, gps_t, at=(x_gps, y_gps, z_top - gps_t/2 - 0.5)) | color(0.85, 0.75, 0.55)
+g_lte_ant = box(ant_l, ant_w, 0.8, at=(x_drv, yA, z_top - lip_h - 1.5)) | color(0.9, 0.55, 0.1)
+g_button = cyl(btn_hole_d/2 - 0.5, btn_depth + lid_t + 0.5, segs=48, at=(x_btn, y_btn, z_top - btn_depth/2 + (lid_t + 0.5)/2)) | add(cyl(15, 5, segs=48), at=(x_btn, y_btn, z_top + lid_t + 2.5)) | color(0.9, 0.1, 0.1)
+g_belt = box(Lo + 40, belt_w, belt_t, at=(0, 0, back_t + 0.5 + belt_t/2)) | color(0.2, 0.2, 0.2)

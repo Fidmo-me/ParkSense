@@ -1,3 +1,4 @@
+// AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-07); the team must review and understand it before use.
 //! Emergency countdown: after a detected fall the wearable waits for the
 //! user to press "I'm OK"; if the time runs out, the emergency call starts.
 

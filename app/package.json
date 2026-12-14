@@ -1,0 +1,12 @@
+{
+  "name": "parksense-app",
+  "version": "0.0.0",
+  "private": true,
+  "description": "AI-DRAFT: ParkSense PWA skeleton (display only, zero dependencies)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "build": "node scripts/build.mjs",
+    "serve": "node scripts/serve.mjs"
+  }
+}

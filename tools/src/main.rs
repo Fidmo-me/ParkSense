@@ -1,3 +1,4 @@
+// AI-DRAFT: placeholder written by an AI assistant (Claude Code); the team must review it.
 fn main() {
     println!(
         "parksense-tools: default alarm countdown = {} ms",

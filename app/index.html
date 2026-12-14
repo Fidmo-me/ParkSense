@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- AI-DRAFT: review and understand before use (rule A3.3). Build first: npm run build -->
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1f6feb">
+  <title>ParkSense</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0 auto; max-width: 720px; padding: 12px; }
+    header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    h1 { font-size: 1.3rem; margin: 0 auto 0 0; }
+    button { font: inherit; padding: 8px 14px; min-height: 44px; }
+    #status { margin: 8px 0; opacity: 0.8; }
+    #sim-banner { background: #b45309; color: #fff; padding: 8px; border-radius: 6px; font-weight: 600; }
+    #charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px; }
+    figure { margin: 0; }
+    figure svg { width: 100%; height: auto; }
+    #log { list-style: none; padding: 0; }
+    #log li { display: grid; gap: 2px; padding: 8px 0; border-bottom: 1px solid rgba(128,128,128,0.3); }
+    #log li.fall strong { color: #c62828; }
+    #log time { font-size: 0.85rem; opacity: 0.7; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ParkSense</h1>
+    <button id="btn-connect" type="button">Подключить</button>
+    <button id="btn-simulate" type="button">Симуляция</button>
+    <button id="btn-csv" type="button">Экспорт CSV</button>
+  </header>
+  <p id="status" role="status">Нет подключения</p>
+  <p id="sim-banner" hidden></p>
+
+  <section>
+    <h2>События по дням</h2>
+    <p>Только показ данных пояса, не оценка состояния и не диагноз. Ноль за день может значить, что пояс не носили.</p>
+    <div id="charts"></div>
+  </section>
+
+  <section>
+    <h2>Журнал</h2>
+    <p id="log-count"></p>
+    <p id="log-empty">Пока нет записей. Подключите устройство или включите симуляцию.</p>
+    <ul id="log"></ul>
+  </section>
+
+  <p><small>Приложение только показывает данные. Оно ничем не управляет и не ставит диагнозов.</small></p>
+  <script type="module" src="./dist/app.js"></script>
+</body>
+</html>
