@@ -46,3 +46,10 @@ test("format: coordinates and texts", () => {
   const f = packetDetails({ version: 1, type: PacketType.FALL_EVENT, timestampS: 0, valueA: 4500, latE7: null, lonE7: null, valueB: 1 });
   assert.equal(f, "длительность 4.5 с, отменено пользователем, координаты неизвестны");
 });
+
+test("formatCoords: values that round to zero have no minus sign", () => {
+  assert.equal(formatCoords(-1, 0), "0.00000, 0.00000");
+  assert.equal(formatCoords(-49, -49), "0.00000, 0.00000");
+  // real negative coordinates keep their sign
+  assert.equal(formatCoords(-551234567, -376543210), "-55.12346, -37.65432");
+});

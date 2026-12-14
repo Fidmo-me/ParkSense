@@ -3,9 +3,15 @@
 import type { Packet } from "./proto.ts";
 import { PacketType } from "./proto.ts";
 
+// Degrees with 5 decimals. A tiny negative value rounds to "-0.00000"; show it without the sign.
+function degrees(e7: number): string {
+  const text = (e7 / 1e7).toFixed(5);
+  return Number(text) === 0 ? "0.00000" : text;
+}
+
 export function formatCoords(latE7: number | null, lonE7: number | null): string {
   if (latE7 === null || lonE7 === null) return "координаты неизвестны";
-  return `${(latE7 / 1e7).toFixed(5)}, ${(lonE7 / 1e7).toFixed(5)}`;
+  return `${degrees(latE7)}, ${degrees(lonE7)}`;
 }
 
 export function packetTitle(type: number): string {
