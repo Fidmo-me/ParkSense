@@ -117,6 +117,42 @@ def summarize(results: Sequence[FoldResult], step_s: float) -> Summary:
     )
 
 
+class ThresholdBaselineModel:
+    """Adapter: lets ``evaluate_loso`` run the students' threshold baseline.
+
+    ``fit`` calls ``baseline_threshold.tune_threshold`` on the training windows of the fold;
+    ``predict`` applies ``baseline_threshold.impact_threshold_detect`` to every window. The
+    functions are looked up at call time, so the students' current code is always used. The
+    rule and the tuning are the students' work; this class only connects them.
+    """
+
+    def __init__(self, rate_hz: float = 100.0) -> None:
+        self.rate_hz = rate_hz
+        self.threshold_g: float | None = None
+
+    def fit(self, windows: np.ndarray, labels: np.ndarray) -> None:
+        import baseline_threshold
+
+        self.threshold_g = float(
+            baseline_threshold.tune_threshold(windows, labels, rate_hz=self.rate_hz)
+        )
+
+    def predict(self, windows: np.ndarray) -> np.ndarray:
+        import baseline_threshold
+
+        if self.threshold_g is None:
+            raise RuntimeError("fit must be called before predict")
+        detect = baseline_threshold.impact_threshold_detect
+        return np.array(
+            [bool(detect(w, self.threshold_g, rate_hz=self.rate_hz)) for w in windows], dtype=bool
+        )
+
+
+def threshold_baseline_model(rate_hz: float = 100.0) -> ThresholdBaselineModel:
+    """Factory for ``evaluate_loso`` / the CLI: ``evaluate:threshold_baseline_model``."""
+    return ThresholdBaselineModel(rate_hz)
+
+
 FOLD_CSV_COLUMNS = (
     "date", "commit", "model", "window_s", "step_s", "held_out_subject", "n_fall_events",
     "n_adl_hours", "tp", "fn", "fp", "tn", "sensitivity", "fp_per_hour", "model_size_kb",

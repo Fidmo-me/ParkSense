@@ -36,7 +36,21 @@ Data layout: a recording is a float array `(n_samples, n_channels)`; windows are
   explicit leakage check on every fold; sensitivity, specificity, false alarms per hour,
   confusion counts.
 - `export.py` — writer and reader of the PSML binary format, see `EXPORT_FORMAT.md`.
-- `tests/` — pytest tests on SYNTHETIC data only.
+- `evaluate.py` — runs any model that follows `models.WindowClassifier` through LOSO (a fresh
+  model per fold, `fit` sees training subjects only) and writes one CSV row per fold in the
+  format of `docs/test-protocols/01-fall-model.md`. Windows are stored once with
+  `windowing.save_windowset` (`.npz`, no pickle). Example:
+  `python src/evaluate.py data/windows.npz models:build_gradient_boosting --window-s 2
+  --step-s 0.5 --out runs/gb.csv --commit <git hash>`. The threshold baseline runs through the
+  same harness with `evaluate:threshold_baseline_model` (an adapter that calls the team's
+  `tune_threshold` in `fit` and `impact_threshold_detect` per window in `predict`). Building `windows.npz` from SisFall or
+  FoG (label rule, channels, window size) is the team's step and is not written yet.
+- `parity.py` — writes `firmware/core/testdata/window_vectors.txt`, which a Rust test uses to
+  check that the firmware cuts windows exactly like `windowing.py`. Rerun after a deliberate
+  change to the windowing: `python src/parity.py`.
+- `tests/` — pytest tests on SYNTHETIC data only. `test_model_contract.py` checks the
+  interface of the team's models, features and threshold baseline; its tests are skipped
+  (pytest prints `s`) until the corresponding stub is written, then run automatically.
 
 Run from `ml/`: `python -m pytest -q`, `python -m ruff check .` and
 `python -m ruff format --check .` (needs numpy, scipy, scikit-learn, pytest and ruff).

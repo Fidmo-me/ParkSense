@@ -327,3 +327,58 @@ def test_nan_is_never_written_to_csv(tmp_path):
     text = (tmp_path / "f.csv").read_text(encoding="utf-8")
     assert "nan" not in text.lower()
     assert math.isnan(results[0].confusion.sensitivity)
+
+
+def test_threshold_adapter_tunes_on_fit_data_and_applies_rule_per_window(monkeypatch):
+    import baseline_threshold
+    from evaluate import threshold_baseline_model
+
+    seen = {}
+
+    def fake_tune(windows, labels, rate_hz=100.0):
+        seen["tune"] = rate_hz
+        # Depends on the training data: just below the smallest event window content.
+        return float(windows[labels == 1][:, 0, 0].min()) - 0.5
+
+    def fake_detect(window, accel_threshold_g, rate_hz=100.0):
+        seen.setdefault("thr", set()).add(accel_threshold_g)
+        return bool(window[0, 0] > accel_threshold_g)
+
+    monkeypatch.setattr(baseline_threshold, "tune_threshold", fake_tune)
+    monkeypatch.setattr(baseline_threshold, "impact_threshold_detect", fake_detect)
+
+    results = evaluate_loso(make_set(DATA), threshold_baseline_model)
+    # Window content is subject*10 + label: s1 -> 0/1, s2 -> 10/11, s3 -> 20.
+    # Fold s1 trains on s2+s3, events 11 -> threshold 10.5: s1 (0, 1) never fires.
+    # Fold s2 trains on s1+s3, events 1 -> threshold 0.5: every s2 window fires.
+    # Fold s3 trains on s1+s2, events 1 -> threshold 0.5: every s3 window fires.
+    assert seen["thr"] == {10.5, 0.5}
+    assert seen["tune"] == 100.0
+    assert results[0].confusion == Confusion(tp=0, fp=0, tn=2, fn=2)
+    assert results[1].confusion == Confusion(tp=1, fp=4, tn=0, fn=0)
+    assert results[2].confusion == Confusion(tp=0, fp=3, tn=0, fn=0)
+
+
+def test_threshold_adapter_passes_the_rate():
+    from evaluate import threshold_baseline_model
+
+    assert threshold_baseline_model(rate_hz=50.0).rate_hz == 50.0
+
+
+def test_threshold_adapter_decides_each_window_separately(monkeypatch):
+    import baseline_threshold
+    from evaluate import threshold_baseline_model
+
+    monkeypatch.setattr(baseline_threshold, "tune_threshold", lambda w, lab, rate_hz=100.0: 0.5)
+    # Fires on the label digit of the content, so a correct adapter scores perfectly.
+    monkeypatch.setattr(
+        baseline_threshold,
+        "impact_threshold_detect",
+        lambda w, thr, rate_hz=100.0: bool(w[0, 0] % 10 > thr),
+    )
+    results = evaluate_loso(make_set(DATA), threshold_baseline_model)
+    assert [r.confusion for r in results] == [
+        Confusion(tp=2, tn=2),
+        Confusion(tp=1, tn=4),
+        Confusion(tn=3),
+    ]
