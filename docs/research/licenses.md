@@ -9,7 +9,7 @@
 | Датасет | Что это | Лицензия (как установлено) | Уверенность | Годится для соревнования (A3.3.2) |
 |---|---|---|---|---|
 | SisFall | падения + ADL, пояс, 200 Гц | CC BY 4.0 подтверждена для **статьи** и записи репозитория УдеА; условия **на странице скачивания данных открыть не удалось** | средняя | да, если CC BY распространяется и на данные (см. 1.4) |
-| Kaggle FoG (tlvmc) | застывание, поясница, 100/128 Гц | Kaggle: «Competition, Research, and Commercial Use», победители — open source [ТОЛЬКО СНИППЕТ]; **копия владельцев данных на Zenodo: CC BY 4.0** (проверено) | Zenodo — высокая; Kaggle-правила — низкая | да, брать с Zenodo |
+| Kaggle FoG (tlvmc) | застывание, поясница, 100/128 Гц | Копия владельцев на Zenodo: запись **CC BY 4.0** (проверено), но **LICENSE.txt в самом архиве: Apache 2.0** (проверено 2026-12-14). Kaggle: «Competition, Research, and Commercial Use» [ТОЛЬКО СНИППЕТ] | конфликт (см. 2.7); Zenodo — высокая, Kaggle-правила — низкая | да, брать с Zenodo, атрибуция по LICENSE.txt (см. 2.7) |
 | Daphnet FoG (UCI) | застывание, 3 акселерометра (голень, бедро, туловище) | CC BY 4.0 (проверено на странице UCI) | высокая | да |
 | FoG-STAR (Zenodo) | застывание, 4 IMU, 22 пациента | CC BY 4.0 (проверено) | высокая | да |
 | LTMM (PhysioNet) | 3-дневные записи акселерометра, поясница, пожилые, **без событий падения** | Open Data Commons Attribution v1.0 (проверено) | высокая | да, но только как «негативные» данные повседневности |
@@ -17,7 +17,7 @@
 | UMAFall | падения, 5 точек | на figshare лицензия не указана; в репозитории УМА — CC BY-NC 4.0 [ТОЛЬКО СНИППЕТ] | низкая | не рекомендуется без запроса авторам |
 | MobiAct/MobiFall | падения, смартфон | по запросу, только некоммерческое/образовательное, подписание соглашения | средняя | не рекомендуется (нужна подпись, нельзя быстро) |
 
-Главный вывод: для **падений** чисто лицензированных открытых датасетов с датчиком на поясе, кроме SisFall, найти не удалось; для **застывания** есть три набора с проверенной CC BY 4.0.
+Главный вывод: для **падений** чисто лицензированных открытых датасетов с датчиком на поясе, кроме SisFall, найти не удалось; для **застывания** есть три набора с проверенной открытой лицензией: Daphnet и FoG-STAR (CC BY 4.0), Kaggle FoG через Zenodo (в записи CC BY 4.0, в архиве Apache 2.0, см. 2.7).
 
 ---
 
@@ -79,19 +79,27 @@
 - Точной формулировки о том, что разрешено делать с данными **после** окончания соревнования, и о публикации весов в полученных текстах нет [НЕ ПРОВЕРЕНО].
 
 ### 2.4 Конфликт источников и как с ним обращаться
-Правила Kaggle (по пересказу) запрещают распространять данные, тогда как владельцы данных опубликовали копию на Zenodo под CC BY 4.0. Рабочее решение (гипотеза, требует решения человека): брать данные **с Zenodo** и ссылаться на лицензию Zenodo-записи; не перепубликовать данные в репозитории в любом случае. Открытые вопросы:
-- Совпадают ли файлы `Competition Dataset.zip` с обучающими данными на Kaggle [НЕ ПРОВЕРЕНО] (архив не скачивался).
-- Применяется ли CC BY 4.0 Zenodo-записи ко всему содержимому архива, включая данные, которые владельцы получили от пациентов [НЕ ПРОВЕРЕНО]; в записи об этом нет отдельных оговорок.
+Правила Kaggle (по пересказу) запрещают распространять данные, тогда как владельцы данных опубликовали копию на Zenodo под CC BY 4.0. Рабочее решение (гипотеза, требует решения человека): брать данные **с Zenodo** и ссылаться на лицензию из архива (`LICENSE.txt`, Apache 2.0) и на Zenodo-запись (CC BY 4.0); не перепубликовать данные в репозитории в любом случае. Открытые вопросы:
+- Совпадают ли файлы `Competition Dataset.zip` с обучающими данными на Kaggle [НЕ ПРОВЕРЕНО] (архив скачан, но с Kaggle не сверялся).
+- Какая лицензия действует на файлы: CC BY 4.0 (метаданные Zenodo) или Apache 2.0 (`LICENSE.txt` в архиве). Это противоречие у самих владельцев данных, см. 2.7.
 - Если команда принимала правила Kaggle (нажимала «I Understand and Accept»), они могут действовать для неё независимо от Zenodo [НЕ ПРОВЕРЕНО, юридически].
 
 ### 2.5 Можно ли в нашем проекте
-- Учебное/некоммерческое использование: да по обоим источникам (Zenodo CC BY 4.0; Kaggle «Competition, Research, and Commercial Use» по пересказу).
+- Учебное/некоммерческое использование: да по всем найденным источникам (Apache 2.0 из архива; CC BY 4.0 из записи Zenodo; Kaggle «Competition, Research, and Commercial Use» по пересказу).
+- Apache 2.0 (по общеизвестному тексту лицензии; сам текст по apache.org не открывался) разрешает коммерческое использование, изменение и распространение с сохранением уведомлений об авторских правах, указанием изменений и файла NOTICE, если он есть. Патентная лицензия от участников там тоже есть.
 - Публикация весов: ни один источник явно не запрещает и не разрешает [НЕ ПРОВЕРЕНО]. Данные публиковать не нужно и нельзя (по пересказу правил).
 - Что цитировать: Zenodo-запись и статью Nature Communications; указать Michael J. Fox Foundation / Kaggle как организаторов соревнования (см. Раздел 6).
 
 ### 2.6 Что сделать команде
 1. Открыть вкладки Rules и Data в браузере, выписать дословно разделы «Data Access and Use» и об использовании после соревнования, сохранить скриншот с датой.
 2. Решить, откуда брать данные (рекомендуется Zenodo) и записать решение в журнал.
+
+### 2.7 Проверка по архиву (2026-12-14)
+Команда скачала архив Zenodo 10959560 (`Competition Dataset.zip`, 1 087 656 136 байт) скриптом `ml/data/download_fog.py` и распаковала его в `ml/data/raw/competition/` (git-ignored). Скрипт сверяет MD5 при загрузке; результат этой сверки команда ещё не сообщила. Проверено по файлам архива:
+- `LICENSE.txt`: «Copyright 2024 Center for the Study of Movement, Cognition, and Mobility (CMCM), Tel Aviv Sourasky Medical Center», «Licensed under the Apache License, Version 2.0», контакт cmcm@tlvmc.gov.il. **Это не CC BY 4.0.**
+- Запись Zenodo с лицензией `cc-by-4.0` проверена раньше (раздел 2.2) и в этой сессии не переоткрывалась. Значит, владельцы указали две разные лицензии на одни и те же данные.
+- Состав: 1 234 файла, 3,09 ГБ; `train/`, `public/`, `private/`, `tdcsfog_metadata.csv`, `defog_metadata.csv`, `subjects.csv`, `events.csv`, `tasks.csv`, `README.txt`, `LICENSE.txt`, `sample_submission.csv`, `official solution.csv`.
+Что делать: (1) письмо владельцам (cmcm@tlvmc.gov.il) с вопросом, какая лицензия действует на файлы архива; (2) до ответа в отчёте указывать обе лицензии, как в разделе 6; (3) решение записать в журнал и в `AI_USAGE.md`.
 
 ---
 
@@ -154,7 +162,7 @@
 ## 5. Рекомендация
 
 1. **Падения (обучение и оценка): SisFall.** Единственный найденный набор с реальными падениями, поясом, большим числом участников (включая пожилых) и заявленной CC BY. Условие: до выпуска отчёта открыть страницу скачивания, зафиксировать условия (скриншот, дата) и, если лицензии там нет, получить подтверждение от авторов по почте (п. 1.6). Передискретизировать 200 Гц к 100 Гц.
-2. **Застывание (обучение): данные соревнования Kaggle FoG в копии на Zenodo (CC BY 4.0, DOI 10.5281/zenodo.10959560).** Поясница, 100/128 Гц, наибольший объём. Не публиковать данные; в репозитории только скрипты загрузки. Решение «Zenodo, а не Kaggle» и вопросы из п. 2.4 передать человеку.
+2. **Застывание (обучение): данные соревнования Kaggle FoG в копии на Zenodo (DOI 10.5281/zenodo.10959560; лицензия: CC BY 4.0 в записи, Apache 2.0 в архиве, см. 2.7).** Поясница, 100/128 Гц, наибольший объём. Не публиковать данные; в репозитории только скрипты загрузки. Решение «Zenodo, а не Kaggle» и вопросы из п. 2.4 передать человеку.
 3. **Независимая проверка застывания: Daphnet (CC BY 4.0)** и при желании FoG-STAR (CC BY 4.0) — как внешний тест переноса между наборами, не как база обучения.
 4. **Негативные примеры повседневности (ложные срабатывания): LTMM (ODC-By)**, при условии проверки частоты в заголовках записей.
 5. **Не использовать** UMAFall и MobiAct без письменного уточнения условий; KFall — только локально и только при регистрации, не публиковать производные данные.
@@ -165,7 +173,7 @@
 
 ## 6. Раздел отчёта «Sources and licenses» (готовый абзац на английском)
 
-> **Sources and licenses.** Fall detection models were trained and evaluated on the SisFall dataset (Sucerquia, López and Vargas-Bonilla, "SisFall: A Fall and Movement Dataset", *Sensors* 2017, 17(1), 198, doi:10.3390/s17010198), which the authors at the Universidad de Antioquia (SISTEMIC) made freely available together with the paper (the paper is published under a Creative Commons Attribution (CC BY) license; no separate license for the data files was found). The original distribution page (http://sistemic.udea.edu.co/en/investigacion/proyectos/english-falls/) was unreachable in December 2026, so a third-party copy of the dataset was used (https://github.com/BIng2325/SisFall/releases/tag/dataset, downloaded on 2026-12-14). Freezing-of-gait models were trained on the data of the "Parkinson's Freezing of Gait Prediction" competition organised by the Michael J. Fox Foundation and Kaggle, using the copy published by the Center for the Study of Movement, Cognition, and Mobility, Tel Aviv Sourasky Medical Center, on Zenodo under CC BY 4.0 (doi:10.5281/zenodo.10959560; see also "A machine learning contest enhances automated freezing of gait detection and reveals time-of-day effects", *Nature Communications*, 2024, doi:10.1038/s41467-024-49027-0). The Daphnet Freezing of Gait dataset (Roggen, Plotnik and Hausdorff, 2010, UCI Machine Learning Repository, doi:10.24432/C56K78, CC BY 4.0) was used as an independent external test set. [Optional, if used: Free-living negative samples come from the Long Term Movement Monitoring Database (Weiss et al., *Neurorehabilitation and Neural Repair*, 2013; PhysioNet, doi:10.13026/C2S59C; Open Data Commons Attribution License v1.0).] No dataset files are redistributed in this repository; only download scripts and derived model weights are published, with the attributions above. The detector and the model are the authors' own work; third-party data are used only for training and evaluation. The authors are not affiliated with the dataset providers; results obtained on these data do not replace validation on patients.
+> **Sources and licenses.** Fall detection models were trained and evaluated on the SisFall dataset (Sucerquia, López and Vargas-Bonilla, "SisFall: A Fall and Movement Dataset", *Sensors* 2017, 17(1), 198, doi:10.3390/s17010198), which the authors at the Universidad de Antioquia (SISTEMIC) made freely available together with the paper (the paper is published under a Creative Commons Attribution (CC BY) license; no separate license for the data files was found). The original distribution page (http://sistemic.udea.edu.co/en/investigacion/proyectos/english-falls/) was unreachable in December 2026, so a third-party copy of the dataset was used (https://github.com/BIng2325/SisFall/releases/tag/dataset, downloaded on 2026-12-14). Freezing-of-gait models were trained on the data of the "Parkinson's Freezing of Gait Prediction" competition organised by the Michael J. Fox Foundation and Kaggle, using the copy published by the Center for the Study of Movement, Cognition, and Mobility, Tel Aviv Sourasky Medical Center, on Zenodo (doi:10.5281/zenodo.10959560; the Zenodo record lists CC BY 4.0, while the archive's LICENSE.txt names the Apache License 2.0; see also "A machine learning contest enhances automated freezing of gait detection and reveals time-of-day effects", *Nature Communications*, 2024, doi:10.1038/s41467-024-49027-0). The Daphnet Freezing of Gait dataset (Roggen, Plotnik and Hausdorff, 2010, UCI Machine Learning Repository, doi:10.24432/C56K78, CC BY 4.0) was used as an independent external test set. [Optional, if used: Free-living negative samples come from the Long Term Movement Monitoring Database (Weiss et al., *Neurorehabilitation and Neural Repair*, 2013; PhysioNet, doi:10.13026/C2S59C; Open Data Commons Attribution License v1.0).] No dataset files are redistributed in this repository; only download scripts and derived model weights are published, with the attributions above. The detector and the model are the authors' own work; third-party data are used only for training and evaluation. The authors are not affiliated with the dataset providers; results obtained on these data do not replace validation on patients.
 
 Заметки к абзацу: (а) оставьте в абзаце только то, что реально использовано; (б) строку про «авторские права на детектор и модель» оставьте только если это соответствует истине для готового кода (правило A3.3); (в) формулировка про SisFall уже смягчена: CC BY подтверждена для статьи, но не для файлов данных (см. 1.4 и «Повторная проверка»). Если авторы подтвердят CC BY для данных, замените фразу на «released ... under a CC BY license». Адрес копии указан со слов команды (ИИ эту страницу не открывал), дату скачивания поправьте, если она другая.
 
@@ -176,7 +184,7 @@ Data sources (not redistributed here):
 - SisFall: Sucerquia A., Lopez J.D., Vargas-Bonilla J.F., Sensors 2017, 17(1), 198, doi:10.3390/s17010198 (paper: CC BY; no separate license found for the data files).
   Original page http://sistemic.udea.edu.co/en/investigacion/proyectos/english-falls/ (unreachable, Dec 2026).
   Copy used: https://github.com/BIng2325/SisFall/releases/tag/dataset (downloaded 2026-12-14).
-- Parkinson's Freezing of Gait Prediction competition data (Michael J. Fox Foundation / Kaggle), copy by Tel Aviv Sourasky Medical Center: doi:10.5281/zenodo.10959560 (CC BY 4.0).
+- Parkinson's Freezing of Gait Prediction competition data (Michael J. Fox Foundation / Kaggle), copy by Tel Aviv Sourasky Medical Center: doi:10.5281/zenodo.10959560 (Zenodo record: CC BY 4.0; LICENSE.txt in the archive: Apache 2.0).
 - Daphnet Freezing of Gait: Roggen D., Plotnik M., Hausdorff J., 2010, UCI ML Repository, doi:10.24432/C56K78 (CC BY 4.0).
 Model weights in this repository were trained on the data above; see licenses of the respective sources.
 ```
@@ -187,7 +195,7 @@ Model weights in this repository were trained on the data above; see licenses of
 
 1. Условия на странице скачивания SisFall и в архиве данных (сервер не отвечал, ECONNREFUSED; страница репозитория закрыта защитой от ботов).
 2. Точный текст правил Kaggle (Data Access and Use, Winner License, использование данных после соревнования, публикация весов): страницы kaggle.com недоступны загрузчику, есть только пересказ поиска.
-3. Идентичность файлов Zenodo и Kaggle и распространение CC BY 4.0 Zenodo-записи на содержимое архива.
+3. Идентичность файлов Zenodo и Kaggle; какая лицензия действует на файлы: CC BY 4.0 (запись Zenodo) или Apache 2.0 (`LICENSE.txt` в архиве), см. 2.7.
 4. Юридический статус весов модели как «производной работы» для любого из наборов.
 5. Частота Daphnet (64 Гц, вторичный источник) и частота LTMM.
 6. Списки авторов статьи Nature Communications и оригинальной статьи Daphnet с DOI (в проверенных источниках не получены).
