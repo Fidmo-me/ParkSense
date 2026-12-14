@@ -16,7 +16,6 @@
     button { font: inherit; padding: 8px 14px; min-height: 44px; }
     #status { margin: 8px 0; opacity: 0.8; }
     #sim-banner { background: #b45309; color: #fff; padding: 8px; border-radius: 6px; font-weight: 600; }
-    #trend-message { padding: 10px; border-left: 4px solid #1f6feb; background: rgba(31,111,235,0.1); }
     #charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px; }
     figure { margin: 0; }
     figure svg { width: 100%; height: auto; }
@@ -37,12 +36,8 @@
   <p id="sim-banner" hidden></p>
 
   <section>
-    <h2>Динамика за неделю</h2>
-    <p id="trend-message"></p>
-  </section>
-
-  <section>
-    <h2>Графики (по дням)</h2>
+    <h2>События по дням</h2>
+    <p>Только показ данных пояса, не оценка состояния и не диагноз. Ноль за день может значить, что пояс не носили.</p>
     <div id="charts"></div>
   </section>
 

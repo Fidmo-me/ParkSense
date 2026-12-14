@@ -3,12 +3,12 @@
 // 22-byte BLE packet (shared spec, also implemented in Rust firmware/core/src/proto.rs).
 // Little-endian, fixed length:
 //   off 0  u8   version = 1
-//   off 1  u8   type: 1=FALL_EVENT, 2=FOG_EVENT, 3=BALANCE_RESULT, 4=STEPS_RESULT, 5=STATUS
+//   off 1  u8   type: 1=FALL_EVENT, 2=FOG_EVENT, 5=STATUS (3 and 4 are reserved: former station results)
 //   off 2  u32  timestamp_s (unix seconds)
-//   off 6  u32  value_a: FALL/FOG = duration_ms; BALANCE = sway_rms_um; STEPS = mean_reaction_ms; STATUS = battery_mv
+//   off 6  u32  value_a: FALL/FOG = duration_ms; STATUS = battery_mv
 //   off 10 i32  lat_e7 (0x7FFFFFFF = unknown)
 //   off 14 i32  lon_e7 (same)
-//   off 18 u16  value_b: FALL/FOG = 1 if cancelled else 0; BALANCE/STEPS = score 0..100; STATUS = flags
+//   off 18 u16  value_b: FALL/FOG = 1 if cancelled else 0; STATUS = flags
 //   off 20 u16  crc16 of bytes 0..19, CRC-16/CCITT-FALSE, stored little-endian
 //
 // Erasable TypeScript syntax only (no enums / namespaces / parameter properties),
@@ -21,8 +21,7 @@ export const COORD_UNKNOWN = 0x7fffffff;
 export const PacketType = {
   FALL_EVENT: 1,
   FOG_EVENT: 2,
-  BALANCE_RESULT: 3,
-  STEPS_RESULT: 4,
+  // 3 and 4 were the rehab station results (station removed 2026-12-14): reserved, decoded as "type" error.
   STATUS: 5,
 } as const;
 
@@ -61,7 +60,7 @@ export function crc16(bytes: Uint8Array): number {
 }
 
 function isKnownType(t: number): t is PacketTypeId {
-  return t >= 1 && t <= 5;
+  return t === PacketType.FALL_EVENT || t === PacketType.FOG_EVENT || t === PacketType.STATUS;
 }
 
 /** Decode and strictly validate. Never throws for malformed input. */

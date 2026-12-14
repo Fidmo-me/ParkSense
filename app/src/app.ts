@@ -14,7 +14,7 @@ import { SYNTHETIC_LABEL, simulateHistoryBytes, startLiveSimulation } from "./si
 import { IdbStore } from "./store-idb.ts";
 import { MemoryStore } from "./store.ts";
 import type { EventStore } from "./store.ts";
-import { dailyAggregates, weekOverWeek } from "./trends.ts";
+import { dailyEvents } from "./trends.ts";
 
 const doc = (globalThis as any).document;
 const $ = (id: string): any => doc.getElementById(id);
@@ -65,17 +65,12 @@ async function render(): Promise<void> {
   const records = await store.list();
   const packets = records.map((r) => r.packet);
 
-  // Trend message (neutral text from trends.ts)
-  const wow = weekOverWeek(packets, nowS(), { tzOffsetMin: tzOffsetMin() });
-  $("trend-message").textContent = wow.message;
-
-  // Charts
-  const agg = dailyAggregates(packets, tzOffsetMin());
+  // Charts: descriptive daily counts only (no trend rule, see trends.ts)
+  const agg = dailyEvents(packets, tzOffsetMin());
   const charts = [
-    { title: "Колебания центра давления", unit: "мкм", get: (a: (typeof agg)[number]) => a.swayRmsUm },
-    { title: "Среднее время реакции", unit: "мс", get: (a: (typeof agg)[number]) => a.reactionMs },
-    { title: "Оценка теста равновесия", unit: "баллы", get: (a: (typeof agg)[number]) => a.balanceScore },
-    { title: "Оценка теста шагов", unit: "баллы", get: (a: (typeof agg)[number]) => a.stepsScore },
+    { title: "Эпизоды застывания за день", unit: "шт.", get: (a: (typeof agg)[number]) => a.fogEpisodes },
+    { title: "Суммарная длительность застываний за день", unit: "с", get: (a: (typeof agg)[number]) => a.fogTotalS },
+    { title: "Срабатывания детектора падений за день (с отменёнными)", unit: "шт.", get: (a: (typeof agg)[number]) => a.falls },
   ];
   $("charts").innerHTML = charts
     .map((c) => `<figure>${lineChartSvg({ title: c.title, unit: c.unit, points: agg.map((a) => ({ label: a.day.slice(5), value: c.get(a) })) })}</figure>`)
@@ -112,7 +107,7 @@ async function toggleSimulation(): Promise<void> {
     stopLive = null;
     simulating = true;
     store = new MemoryStore(); // synthetic data never touches the real store
-    for (const b of simulateHistoryBytes({ endS: nowS(), days: 21, drift: true })) {
+    for (const b of simulateHistoryBytes({ endS: nowS(), days: 21 })) {
       const r = decode(b);
       if (r.ok) await store.add(r.packet, nowS());
     }

@@ -1,5 +1,5 @@
 // AI-DRAFT: written by an AI assistant; the team must review and understand it before use.
-//! BLE packet format shared by the devices and the app.
+//! BLE packet format shared by the belt module and the app.
 //!
 //! Fixed 22 bytes, little-endian. The same layout is implemented in
 //! TypeScript in the PWA; see `firmware/core/PROTOCOL.md` for the table and
@@ -8,7 +8,7 @@
 //! ```text
 //! off  size  field
 //!   0  u8    version (= 1)
-//!   1  u8    type (1 FALL, 2 FOG, 3 BALANCE, 4 STEPS, 5 STATUS)
+//!   1  u8    type (1 FALL, 2 FOG, 5 STATUS; 3 and 4 are reserved)
 //!   2  u32   timestamp_s (unix seconds)
 //!   6  u32   value_a
 //!  10  i32   lat_e7  (0x7FFFFFFF = unknown)
@@ -34,10 +34,8 @@ pub enum PacketType {
     FallEvent = 1,
     /// `value_a` = duration_ms, `value_b` = 1 if the user cancelled, else 0.
     FogEvent = 2,
-    /// `value_a` = sway_rms_um, `value_b` = score 0..100.
-    BalanceResult = 3,
-    /// `value_a` = mean_reaction_ms, `value_b` = score 0..100.
-    StepsResult = 4,
+    // 3 and 4 were the rehab station results (station removed on 2026-12-14).
+    // They stay reserved and are rejected as `UnknownType`; do not reuse them.
     /// `value_a` = battery_mv, `value_b` = flags.
     Status = 5,
 }
@@ -48,8 +46,6 @@ impl PacketType {
         match v {
             1 => Some(Self::FallEvent),
             2 => Some(Self::FogEvent),
-            3 => Some(Self::BalanceResult),
-            4 => Some(Self::StepsResult),
             5 => Some(Self::Status),
             _ => None,
         }
@@ -74,7 +70,7 @@ pub enum DecodeError {
     WrongLength,
     /// Byte 0 is not `VERSION`.
     WrongVersion,
-    /// Version and CRC are fine, but the type byte is not 1..=5.
+    /// Version and CRC are fine, but the type byte is not 1, 2 or 5.
     UnknownType,
     /// CRC-16 does not match bytes 0..20.
     BadCrc,
@@ -153,7 +149,7 @@ mod tests {
     /// Golden vector shared with the TypeScript implementation.
     const FALL_HEX: &str = "010100d2496b94110000072cdb20ea97711600001eda";
     /// Golden vector shared with the TypeScript implementation.
-    const BALANCE_HEX: &str = "010364d2496b66080000ffffff7fffffff7f5700c055";
+    const STATUS_HEX: &str = "010564d2496b1e0f0000ffffff7fffffff7f00000c77";
 
     fn hex_to_bytes(s: &str) -> [u8; PACKET_LEN] {
         assert_eq!(s.len(), PACKET_LEN * 2);
@@ -175,14 +171,14 @@ mod tests {
         }
     }
 
-    fn balance_packet() -> Packet {
+    fn status_packet() -> Packet {
         Packet {
-            ptype: PacketType::BalanceResult,
+            ptype: PacketType::Status,
             timestamp_s: 1_800_000_100,
-            value_a: 2150,
+            value_a: 3870,
             lat_e7: COORD_UNKNOWN,
             lon_e7: COORD_UNKNOWN,
-            value_b: 87,
+            value_b: 0,
         }
     }
 
@@ -207,14 +203,14 @@ mod tests {
     }
 
     #[test]
-    fn golden_balance_encode() {
-        assert_eq!(balance_packet().encode(), hex_to_bytes(BALANCE_HEX));
+    fn golden_status_encode() {
+        assert_eq!(status_packet().encode(), hex_to_bytes(STATUS_HEX));
     }
 
     #[test]
-    fn golden_balance_decode() {
-        let p = Packet::decode(&hex_to_bytes(BALANCE_HEX)).unwrap();
-        assert_eq!(p, balance_packet());
+    fn golden_status_decode() {
+        let p = Packet::decode(&hex_to_bytes(STATUS_HEX)).unwrap();
+        assert_eq!(p, status_packet());
         assert!(!p.has_position());
     }
 
@@ -224,9 +220,9 @@ mod tests {
         let b = hex_to_bytes(FALL_HEX);
         assert_eq!(crc16_ccitt_false(&b[..PAYLOAD_LEN]), 0xDA1E);
         assert_eq!((b[20], b[21]), (0x1E, 0xDA));
-        // BALANCE vector ends with "c055": CRC value is 0x55C0.
-        let b = hex_to_bytes(BALANCE_HEX);
-        assert_eq!(crc16_ccitt_false(&b[..PAYLOAD_LEN]), 0x55C0);
+        // STATUS vector ends with "0c77": CRC value is 0x770C.
+        let b = hex_to_bytes(STATUS_HEX);
+        assert_eq!(crc16_ccitt_false(&b[..PAYLOAD_LEN]), 0x770C);
     }
 
     #[test]
@@ -239,8 +235,6 @@ mod tests {
         let types = [
             PacketType::FallEvent,
             PacketType::FogEvent,
-            PacketType::BalanceResult,
-            PacketType::StepsResult,
             PacketType::Status,
         ];
         for ptype in types {
@@ -304,7 +298,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_type_with_valid_crc() {
-        for t in [0u8, 6, 7, 128, 255] {
+        for t in [0u8, 3, 4, 6, 7, 128, 255] {
             let mut b = hex_to_bytes(FALL_HEX);
             b[1] = t;
             reseal(&mut b);
@@ -321,7 +315,7 @@ mod tests {
 
     #[test]
     fn flipping_any_byte_is_rejected() {
-        for hex in [FALL_HEX, BALANCE_HEX] {
+        for hex in [FALL_HEX, STATUS_HEX] {
             let good = hex_to_bytes(hex);
             for i in 0..PACKET_LEN {
                 for mask in [0x01u8, 0x80, 0xFF] {
@@ -355,6 +349,8 @@ mod tests {
         assert_eq!(PacketType::from_u8(1), Some(PacketType::FallEvent));
         assert_eq!(PacketType::from_u8(5), Some(PacketType::Status));
         assert_eq!(PacketType::from_u8(0), None);
+        assert_eq!(PacketType::from_u8(3), None);
+        assert_eq!(PacketType::from_u8(4), None);
         assert_eq!(PacketType::from_u8(6), None);
     }
 }

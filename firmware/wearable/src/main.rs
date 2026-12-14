@@ -1,3 +1,4 @@
+// AI-DRAFT: boot smoke test written by an AI assistant (Claude Code, 2026-12-07); the team must review it.
 use parksense_core::alarm::{Alarm, AlarmState, DEFAULT_COUNTDOWN_MS};
 
 fn main() {

@@ -15,7 +15,7 @@ import type { Packet } from "../src/proto.ts";
 
 // Golden vectors from the shared BLE packet spec (same hex is tested in Rust).
 const FALL_HEX = "010100d2496b94110000072cdb20ea97711600001eda";
-const BALANCE_HEX = "010364d2496b66080000ffffff7fffffff7f5700c055";
+const STATUS_HEX = "010564d2496b1e0f0000ffffff7fffffff7f00000c77";
 
 const FALL: Packet = {
   version: 1,
@@ -26,14 +26,14 @@ const FALL: Packet = {
   lonE7: 376543210,
   valueB: 0,
 };
-const BALANCE: Packet = {
+const STATUS: Packet = {
   version: 1,
-  type: PacketType.BALANCE_RESULT,
+  type: PacketType.STATUS,
   timestampS: 1800000100,
-  valueA: 2150,
+  valueA: 3870,
   latE7: null,
   lonE7: null,
-  valueB: 87,
+  valueB: 0,
 };
 
 test("crc16 check value for '123456789' is 0x29B1", () => {
@@ -53,22 +53,22 @@ test("golden vector FALL_EVENT: decode matches struct", () => {
   assert.deepEqual(r, { ok: true, packet: FALL });
 });
 
-test("golden vector BALANCE_RESULT: encode matches hex", () => {
-  assert.equal(toHex(encode(BALANCE)), BALANCE_HEX);
+test("golden vector STATUS: encode matches hex", () => {
+  assert.equal(toHex(encode(STATUS)), STATUS_HEX);
 });
 
-test("golden vector BALANCE_RESULT: decode matches struct (unknown coords -> null)", () => {
-  const r = decode(fromHex(BALANCE_HEX));
-  assert.deepEqual(r, { ok: true, packet: BALANCE });
+test("golden vector STATUS: decode matches struct (unknown coords -> null)", () => {
+  const r = decode(fromHex(STATUS_HEX));
+  assert.deepEqual(r, { ok: true, packet: STATUS });
 });
 
 test("golden vectors have the fixed length", () => {
   assert.equal(fromHex(FALL_HEX).length, PACKET_LEN);
-  assert.equal(fromHex(BALANCE_HEX).length, PACKET_LEN);
+  assert.equal(fromHex(STATUS_HEX).length, PACKET_LEN);
 });
 
 test("roundtrip for every packet type and extreme values", () => {
-  for (const type of [1, 2, 3, 4, 5] as const) {
+  for (const type of [1, 2, 5] as const) {
     const p: Packet = {
       version: 1,
       type,
@@ -105,8 +105,8 @@ test("reject wrong version (even with a valid CRC)", () => {
   assert.deepEqual(decode(raw), { ok: false, error: "version" });
 });
 
-test("reject unknown type 0 and 6 (even with a valid CRC)", () => {
-  for (const t of [0, 6, 255]) {
+test("reject unknown and reserved types 0, 3, 4, 6 (even with a valid CRC)", () => {
+  for (const t of [0, 3, 4, 6, 255]) {
     const raw = fromHex(FALL_HEX);
     raw[1] = t;
     const crc = crc16(raw.subarray(0, 20));
@@ -123,7 +123,7 @@ test("corrupted type byte with stale CRC is reported as crc (same order as Rust)
 });
 
 test("reject any single-bit flip in payload or CRC", () => {
-  const good = fromHex(BALANCE_HEX);
+  const good = fromHex(STATUS_HEX);
   for (let byte = 2; byte < PACKET_LEN; byte++) {
     for (let bit = 0; bit < 8; bit++) {
       const bad = good.slice();

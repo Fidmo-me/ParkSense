@@ -10,10 +10,12 @@ Student project for the Hardware Control competition. Project plan: [PLAN.md](PL
 
 ## Problem
 
-People with Parkinson's disease are at risk of falls and of "freezing of gait" (suddenly being unable to step forward). A fall of a person who lives alone can go unnoticed, and daily balance and large-step exercises are usually done without any objective record. ParkSense explores two low-cost devices and a simple app:
+People with Parkinson's disease are at risk of falls and of "freezing of gait" (suddenly being unable to step forward). A fall of a person who lives alone can go unnoticed. ParkSense explores one low-cost device and a simple app:
 
-1. A belt-worn module that can detect a fall on the device itself and call for help without a phone.
-2. A home rehabilitation station that guides a 10-minute daily session and measures balance, step reaction time and hand speed.
+1. A belt-worn module that detects falls and freezing of gait on the device itself and, after a fall, calls for help without a phone.
+2. An app (PWA) that only displays what the belt reported.
+
+An earlier version of the plan also had a home rehabilitation station. The team removed it from the project on 2026-12-14.
 
 Sources for the problem statement and the comparison with existing solutions are collected in `docs/research/` (in progress); claims there are marked as verified or unverified.
 
@@ -26,51 +28,48 @@ Sources for the problem statement and the comparison with existing solutions are
 - GPS is switched on only after a fall; events are logged on the device while there is no connection;
 - **no automatic calls to emergency numbers (103/112)**. During tests the recipient is a team member's phone.
 
-**Home rehabilitation station**: 4 load cells with 4 HX711 amplifiers (balance and centre of pressure, 30 s standing, eyes open/closed); 6 WS2812B 16-LED rings as step targets with FSR-406 pressure sensors (reaction time); 2 arcade buttons for a 15 s hand-speed test (optional, may be cut); 2.8" TFT and speaker for guidance.
-
-**App (PWA)**: only displays data (event log, trends, CSV/PDF export). It controls nothing. If measures change for a week it shows a neutral message and says it is not a diagnosis.
+**App (PWA)**: only displays data from the belt (fall and freezing log, battery status, CSV export; PDF export is optional and not implemented). It controls nothing. There is no week-over-week "change" message: it was meant for the station's measurements, and without the station there is nothing to trend.
 
 Minimum viable scope and the order in which features are cut if we fall behind are in [PLAN.md](PLAN.md).
 
 ## Architecture
 
 ```
- WEARABLE BELT MODULE                                 HOME STATION
- +--------------------------------------+             +-----------------------------+
- | ICM-42688-P IMU --100 Hz--> windows  |             | 4 load cells -> 4 x HX711   |
- |            |                         |             | 6 FSR-406  -> target logic  |
- |            v                         |             | 6 WS2812B rings, TFT, buzzer|
- |   detector + model (on device)       |             +--------------+--------------+
- |            | fall                    |                            |
- |            v                         |                            | BLE (results)
- |  alarm: 30 s countdown, "I'm OK"     |                            v
- |            | not cancelled           |             +-----------------------------+
- |            v                         |   BLE       |  PWA app (display only)     |
- |  A7670E modem: GPS, SMS, call -------+------------>|  log, trends, CSV/PDF export|
- +-----+--------------------------------+  (events)   +-----------------------------+
+ WEARABLE BELT MODULE
+ +--------------------------------------+
+ | ICM-42688-P IMU --100 Hz--> windows  |
+ |            |                         |
+ |            v                         |
+ |   detector + model (on device)       |
+ |            | fall                    |
+ |            v                         |
+ |  alarm: 30 s countdown, "I'm OK"     |   BLE (events,  +-----------------------------+
+ |            | not cancelled           |   battery)      |  PWA app (display only)     |
+ |            v                         +---------------->|  event log, battery, CSV    |
+ |  A7670E modem: GPS, SMS, call        |                 +-----------------------------+
+ +-----+--------------------------------+
        | SMS + voice call (LTE)
        v
  relative's phone (never 103/112)
 
- Shared Rust library firmware/core (no_std, tested on a laptop):
-   alarm, balance, steps, modem (AT layer), proto (BLE packet)
+ Rust library firmware/core (no_std, tested on a laptop):
+   alarm (countdown), modem (AT layer), proto (BLE packet)
  Python (ml/): data preparation, training, LOSO evaluation, model export
 ```
 
-**BLE packet.** Both devices send fixed 22-byte little-endian packets (version, type, timestamp, two values, latitude and longitude as degrees x 1e7, CRC-16/CCITT-FALSE). The format is meant to be implemented in Rust (`firmware/core/src/proto.rs`) and in TypeScript (`app/`), and both implementations are required to pass the same golden test vectors. A separate protocol document is planned (`firmware/core/PROTOCOL.md`).
+**BLE packet.** The belt sends fixed 22-byte little-endian packets (version, type, timestamp, two values, latitude and longitude as degrees x 1e7, CRC-16/CCITT-FALSE). The format is described in [firmware/core/PROTOCOL.md](firmware/core/PROTOCOL.md) and implemented in Rust (`firmware/core/src/proto.rs`) and in TypeScript (`app/src/proto.ts`); both implementations are required to pass the same golden test vectors.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `firmware/core/` | Rust `no_std` library: logic shared by both devices (`alarm`, `balance`, `steps`, `modem`, `proto`) |
+| `firmware/core/` | Rust `no_std` library: hardware-independent logic of the belt module (`alarm`, `modem`, `proto`) |
 | `firmware/wearable/` | Rust firmware for the belt module (ESP32-S3, own toolchain, own workspace) |
-| `firmware/station/` | Rust firmware for the station (not started) |
 | `tools/` | Rust laptop utilities (dataset conversion, model parity check, log parsing: planned) |
 | `ml/` | Python: data scripts, preprocessing, LOSO evaluation, model export (raw data is not committed) |
 | `app/` | TypeScript PWA with a BLE simulator |
 | `hardware/` | Schematics, CAD (OpenSCAD) and STL files (drafts) |
-| `docs/` | Bill of materials (`bom.md`), test protocols (`test-protocols/`), safety (`safety.md`), consent form template, development log (`devlog/`), defense preparation, research notes (`research/`) |
+| `docs/` | Bill of materials (`bom.md`), test protocols (`test-protocols/`), safety (`safety.md`), consent form (`consent-form.md`), development log (`devlog/`), defense preparation, research notes (`research/`) |
 | `tests/` | Test data and scripts (empty for now) |
 | `AI_USAGE.md` | Disclosure of AI assistance |
 
@@ -124,19 +123,19 @@ cargo build
 ```
 
    (Use any short path; do not commit absolute paths.)
-4. The first build downloads ESP-IDF (v5.5.x was used so far) automatically. This needs a stable network connection; one attempt on 2026-12-07 was interrupted by a network error and had to be repeated.
+4. The first build downloads ESP-IDF automatically (v5.5.5 is used now). This needs a stable network connection; one attempt on 2026-12-07 was interrupted by a network error and had to be repeated.
 
-**Honest status:** the `firmware/wearable` crate has not yet been built to completion. Docker and WSL are not needed.
+**Honest status:** the `firmware/wearable` crate builds with `cargo build` (ESP-IDF v5.5.5). It has not yet been flashed to a board or run on hardware. Docker and WSL are not needed.
 
 ## Hardware and assembly
 
-- Bill of materials: [docs/bom.md](docs/bom.md) (prices and suppliers still to be filled in).
+- Bill of materials: [docs/bom.md](docs/bom.md) (the team's list: belt module, spare parts and consumables, Ozon.kz prices in tenge; order status still to be filled in).
 - Wiring diagrams and assembly instructions: to be added in `hardware/` as the hardware is built.
-- CAD and STL files: `hardware/cad/` (drafts).
+- CAD and STL files for the belt enclosure: `hardware/cad/` (drafts, fit not checked).
 
 ## Testing
 
-Eleven planned tests, with procedures, data sheets and pass criteria, are in [docs/test-protocols/](docs/test-protocols/). Targets are guidelines, and the real measured numbers will be reported whatever they are. **No test has been run yet.**
+Eight planned tests (numbered 1–7 and 11; tests 8–10 were removed together with the station), with procedures, data sheets and pass criteria, are in [docs/test-protocols/](docs/test-protocols/). Targets are guidelines, and the real measured numbers will be reported whatever they are. **No test has been run yet.**
 
 ## Limitations (expected)
 
@@ -149,7 +148,7 @@ Eleven planned tests, with procedures, data sheets and pass criteria, are in [do
 
 ## Safety
 
-See [docs/safety.md](docs/safety.md): Li-Po handling, falls only on a gym mat with a supervisor and written consent, mains power for the station only through a closed power supply, no automatic 103/112 calls. The consent form in [docs/consent-form-template.md](docs/consent-form-template.md) is a template and must be reviewed by the supervisor and the school before use.
+See [docs/safety.md](docs/safety.md): Li-Po handling, falls only on a gym mat with a supervisor and written consent, no automatic 103/112 calls. The consent form is [docs/consent-form.md](docs/consent-form.md) (belt-only tests). The team reports that it was approved; who approved it and when (supervisor and school) still has to be filled in its section 13.
 
 ## Disclaimer
 
@@ -161,7 +160,7 @@ ParkSense is an educational prototype. It is provided as is, without warranty of
 
 ## Use of AI
 
-AI assistance (Claude Code) was used for plan review, repository scaffolding, research notes, test scaffolds, draft documents and CAD drafts. The fall and freezing detectors and the ML model are the team's own work. Every AI use is logged in [AI_USAGE.md](AI_USAGE.md), and AI-drafted files carry an `AI-DRAFT` marker.
+AI assistance (Claude Code) was used for plan review, repository scaffolding, research notes, test scaffolds, draft documents and CAD drafts. The fall and freezing detectors and the ML model do not exist yet: they will be written by the team; AI did not and will not write them. Every AI use is logged in [AI_USAGE.md](AI_USAGE.md), and AI-drafted files carry an `AI-DRAFT` marker.
 
 ## Team and supervisor
 

@@ -11,15 +11,15 @@ function pkt(type: Packet["type"], timestampS: number, valueA = 1, valueB = 0): 
 
 test("add returns true for new and false for identical duplicate", async () => {
   const s = new MemoryStore();
-  assert.equal(await s.add(pkt(PacketType.BALANCE_RESULT, 100)), true);
-  assert.equal(await s.add(pkt(PacketType.BALANCE_RESULT, 100)), false);
+  assert.equal(await s.add(pkt(PacketType.FOG_EVENT, 100)), true);
+  assert.equal(await s.add(pkt(PacketType.FOG_EVENT, 100)), false);
   assert.equal((await s.list()).length, 1);
 });
 
 test("same timestamp but different value is not a duplicate", async () => {
   const s = new MemoryStore();
-  await s.add(pkt(PacketType.BALANCE_RESULT, 100, 1));
-  assert.equal(await s.add(pkt(PacketType.BALANCE_RESULT, 100, 2)), true);
+  await s.add(pkt(PacketType.FOG_EVENT, 100, 1));
+  assert.equal(await s.add(pkt(PacketType.FOG_EVENT, 100, 2)), true);
 });
 
 test("list is sorted by timestamp ascending regardless of insertion order", async () => {
@@ -33,9 +33,9 @@ test("list is sorted by timestamp ascending regardless of insertion order", asyn
 test("list filters by type and by [fromS, toS)", async () => {
   const s = new MemoryStore();
   await s.add(pkt(PacketType.FALL_EVENT, 100));
-  await s.add(pkt(PacketType.BALANCE_RESULT, 200));
-  await s.add(pkt(PacketType.STEPS_RESULT, 300));
-  assert.equal((await s.list({ types: [PacketType.FALL_EVENT, PacketType.STEPS_RESULT] })).length, 2);
+  await s.add(pkt(PacketType.FOG_EVENT, 200));
+  await s.add(pkt(PacketType.STATUS, 300));
+  assert.equal((await s.list({ types: [PacketType.FALL_EVENT, PacketType.STATUS] })).length, 2);
   assert.deepEqual((await s.list({ fromS: 200, toS: 300 })).map((r) => r.packet.timestampS), [200]);
 });
 

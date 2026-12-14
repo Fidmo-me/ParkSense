@@ -35,9 +35,6 @@ export const CSV_HEADER = [
   "type",
   "duration_ms",
   "cancelled",
-  "sway_rms_um",
-  "mean_reaction_ms",
-  "score",
   "battery_mv",
   "status_flags",
   "lat_deg",
@@ -47,8 +44,6 @@ export const CSV_HEADER = [
 const TYPE_NAMES: Record<number, string> = {
   [PacketType.FALL_EVENT]: "FALL_EVENT",
   [PacketType.FOG_EVENT]: "FOG_EVENT",
-  [PacketType.BALANCE_RESULT]: "BALANCE_RESULT",
-  [PacketType.STEPS_RESULT]: "STEPS_RESULT",
   [PacketType.STATUS]: "STATUS",
 };
 
@@ -62,16 +57,12 @@ function deg(e7: number | null): string | null {
 
 export function packetToRow(p: Packet): Cell[] {
   const isEvent = p.type === PacketType.FALL_EVENT || p.type === PacketType.FOG_EVENT;
-  const isResult = p.type === PacketType.BALANCE_RESULT || p.type === PacketType.STEPS_RESULT;
   return [
     new Date(p.timestampS * 1000).toISOString(),
     p.timestampS,
     typeName(p.type),
     isEvent ? p.valueA : null,
     isEvent ? p.valueB : null,
-    p.type === PacketType.BALANCE_RESULT ? p.valueA : null,
-    p.type === PacketType.STEPS_RESULT ? p.valueA : null,
-    isResult ? p.valueB : null,
     p.type === PacketType.STATUS ? p.valueA : null,
     p.type === PacketType.STATUS ? p.valueB : null,
     deg(p.latE7),

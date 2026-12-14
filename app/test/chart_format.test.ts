@@ -41,8 +41,8 @@ test("format: coordinates and texts", () => {
   assert.equal(formatCoords(551234567, 376543210), "55.12346, 37.65432");
   assert.equal(packetTitle(PacketType.FALL_EVENT), "Событие: падение");
   assert.equal(packetTitle(99), "Неизвестный тип");
-  const d = packetDetails({ version: 1, type: PacketType.BALANCE_RESULT, timestampS: 0, valueA: 2150, latE7: null, lonE7: null, valueB: 87 });
-  assert.equal(d, "колебания центра давления 2150 мкм (RMS), оценка 87/100");
+  const d = packetDetails({ version: 1, type: PacketType.STATUS, timestampS: 0, valueA: 3870, latE7: null, lonE7: null, valueB: 0 });
+  assert.equal(d, "заряд: 3.87 В, флаги: 0x0");
   const f = packetDetails({ version: 1, type: PacketType.FALL_EVENT, timestampS: 0, valueA: 4500, latE7: null, lonE7: null, valueB: 1 });
   assert.equal(f, "длительность 4.5 с, отменено пользователем, координаты неизвестны");
 });

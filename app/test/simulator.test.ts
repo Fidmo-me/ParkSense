@@ -3,7 +3,7 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { SYNTHETIC_LABEL, makeRng, simulateHistory, simulateHistoryBytes, startLiveSimulation } from "../src/simulator.ts";
 import { PACKET_LEN, PacketType, decode } from "../src/proto.ts";
-import { dailyAggregates, weekOverWeek } from "../src/trends.ts";
+import { dailyEvents } from "../src/trends.ts";
 
 const END = 1800000000;
 
@@ -38,26 +38,16 @@ test("history is deterministic, chronological and all bytes decode with a valid 
   }
 });
 
-test("history has one balance and one steps result per day; scores in 0..100", () => {
+test("history has one STATUS per day, only belt packet types, positive FOG durations", () => {
   const h = simulateHistory({ endS: END, days: 14 });
-  assert.equal(h.filter((p) => p.type === PacketType.BALANCE_RESULT).length, 14);
-  assert.equal(h.filter((p) => p.type === PacketType.STEPS_RESULT).length, 14);
+  assert.equal(h.filter((p) => p.type === PacketType.STATUS).length, 14);
   for (const p of h) {
-    if (p.type === PacketType.BALANCE_RESULT || p.type === PacketType.STEPS_RESULT) {
-      assert.ok(p.valueB >= 0 && p.valueB <= 100);
-      assert.ok(p.valueA > 0);
-    }
+    assert.ok([PacketType.FALL_EVENT, PacketType.FOG_EVENT, PacketType.STATUS].includes(p.type));
+    if (p.type === PacketType.FOG_EVENT) assert.ok(p.valueA > 0);
   }
-  assert.equal(dailyAggregates(h).length, 14);
-});
-
-test("drift option makes the last week differ enough for the week-over-week rule", () => {
-  // Checked for the default seed only (about 1.3 % of 300 tried seeds give a different status because of noise,
-  // and UTC-midnight windows not being aligned to the simulator days). Values +30 % sway / +25 % reaction vs a 0.2 threshold.
-  const drift = weekOverWeek(simulateHistory({ endS: END, drift: true }), END - 1);
-  assert.equal(drift.status, "changed");
-  const calm = weekOverWeek(simulateHistory({ endS: END, drift: false }), END - 1);
-  assert.equal(calm.status, "no_change");
+  // 14 simulator days do not align with UTC midnights, so they touch 14 or 15 calendar days.
+  const days = dailyEvents(h).length;
+  assert.ok(days === 14 || days === 15, `got ${days} days`);
 });
 
 test("live simulation emits decodable packets on a timer and can be stopped", () => {

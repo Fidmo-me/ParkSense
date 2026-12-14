@@ -1,7 +1,9 @@
 # ParkSense: notes for Claude Code
 
 Student project for the Hardware Control competition: a belt-worn fall / freezing-of-gait
-detector (ESP32-S3 + IMU + LTE modem) and a home rehabilitation station, plus a display-only PWA.
+detector (ESP32-S3 + IMU + LTE modem) plus a display-only PWA. The home rehabilitation station
+was removed from the project on 2026-12-14 (team decision, see `docs/decisions.md`): do not add
+station code or docs back.
 Educational prototype, **not a medical device**. Plans: `PLAN.md`, `CODE_PLAN.md` (Russian).
 Decisions log: `docs/decisions.md`. Team of three, ~8 h/week each.
 
@@ -9,14 +11,13 @@ Decisions log: `docs/decisions.md`. Team of three, ~8 h/week each.
 
 | Path | What | Language |
 |---|---|---|
-| `firmware/core` | Hardware-independent logic (alarm, balance/CoP, steps, BLE packet, modem AT layer), `no_std`, host-tested | Rust |
+| `firmware/core` | Hardware-independent logic (alarm, BLE packet, modem AT layer), `no_std`, host-tested | Rust |
 | `firmware/wearable` | Belt module firmware, ESP32-S3, `esp-idf-svc`, **own workspace and `esp` toolchain** | Rust |
-| `firmware/station` | Home station firmware (empty for now) | Rust |
 | `tools` | Laptop utilities (dataset conversion, parity checks) | Rust |
 | `ml` | Preprocessing, windowing, LOSO, metrics, model export | Python 3.12 |
 | `app` | PWA, zero dependencies, TS stripped by Node at build time | TypeScript |
-| `hardware/cad`, `hardware/sculta` | Enclosure drafts (OpenSCAD, Sculta) | |
-| `docs` | BOM, test protocols, research, consent forms, devlog | |
+| `hardware/cad`, `hardware/sculta` | Belt enclosure drafts (OpenSCAD, Sculta) | |
+| `docs` | BOM, test protocols, research, consent form, devlog (team only), `ai-log/` (AI process logs, disclosure) | |
 
 The root `Cargo.toml` workspace contains only `firmware/core` and `tools`.
 
@@ -28,14 +29,17 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# ML (from ml/, use the venv: ml/.venv)
+# ML (from ml/). ml/.venv currently has only ruff; numpy/scipy/sklearn/pytest are in the system
+# Python. To fix the venv (needs the user's OK, installs packages):
+#   .venv/Scripts/python -m pip install -e ".[dev]"
 .venv/Scripts/python -m ruff check .
 .venv/Scripts/python -m ruff format --check .
-.venv/Scripts/python -m pytest -q
+python -m pytest -q
 
 # PWA (from app/, needs Node >= 23.6 for TS type stripping)
 npm test
 npm run build
+npx tsc --noEmit -p .   # types are checked only here; typescript is installed with --no-save
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same checks on push and PR. It does not build `firmware/wearable`.
@@ -61,6 +65,8 @@ cd firmware/wearable; cargo build
 - Every substantial AI contribution gets a row in `AI_USAGE.md` (rule A3.3.3), including what was
   and was not checked by hand.
 - AI-written files carry an `AI-DRAFT` header comment until the team has reviewed them. Keep it.
+- AI process logs (overnight runs, AI-written devlog drafts) go to `docs/ai-log/`, never to `docs/devlog/`:
+  the devlog is the team's own (A3.5.1).
 - No automatic calls to emergency numbers (103/112). Test recipients are team members' phones.
 - The PWA only displays data and controls nothing. Trend messages are neutral and say "not a diagnosis".
 - Do not install heavy ML deps (torch) on this laptop: they live in the `train` extra.

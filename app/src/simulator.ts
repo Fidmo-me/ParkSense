@@ -2,7 +2,7 @@
 //
 // BLE data simulator. ALL DATA PRODUCED HERE IS SYNTHETIC (random numbers from a seeded PRNG),
 // NOT measurements and NOT from any real person or device. It exists only so the UI can be
-// developed without hardware. The score formulas and distributions are invented for the demo.
+// developed without hardware. The event rates and durations are invented for the demo.
 // The simulator emits encoded 22-byte packets, so the UI exercises the same decode() path as BLE.
 import { PacketType, encode } from "./proto.ts";
 import type { Packet } from "./proto.ts";
@@ -26,24 +26,20 @@ export function makeRng(seed: number): () => number {
   };
 }
 
-function clamp(x: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, x));
-}
-
 function around(rng: () => number, centre: number, spread: number): number {
   return Math.round(centre + (rng() * 2 - 1) * spread);
 }
 
-function balancePacket(rng: () => number, ts: number, swayFactor: number): Packet {
-  const sway = Math.max(1, around(rng, 2000 * swayFactor, 300));
-  const score = clamp(Math.round(100 - (sway - 1000) / 30), 0, 100); // invented mapping
-  return { version: 1, type: PacketType.BALANCE_RESULT, timestampS: ts, valueA: sway, latE7: null, lonE7: null, valueB: score };
+function statusPacket(rng: () => number, ts: number, centreMv: number): Packet {
+  return { version: 1, type: PacketType.STATUS, timestampS: ts, valueA: around(rng, centreMv, 20), latE7: null, lonE7: null, valueB: 0 };
 }
 
-function stepsPacket(rng: () => number, ts: number, reactionFactor: number): Packet {
-  const reaction = Math.max(1, around(rng, 900 * reactionFactor, 120));
-  const score = clamp(Math.round(100 - (reaction - 500) / 12), 0, 100); // invented mapping
-  return { version: 1, type: PacketType.STEPS_RESULT, timestampS: ts, valueA: reaction, latE7: null, lonE7: null, valueB: score };
+function fogPacket(rng: () => number, ts: number): Packet {
+  return { version: 1, type: PacketType.FOG_EVENT, timestampS: ts, valueA: Math.max(500, around(rng, 6000, 3000)), latE7: null, lonE7: null, valueB: 0 };
+}
+
+function fallPacket(rng: () => number, ts: number): Packet {
+  return { version: 1, type: PacketType.FALL_EVENT, timestampS: ts, valueA: around(rng, 4000, 1500), latE7: FAKE_LAT_E7, lonE7: FAKE_LON_E7, valueB: rng() < 0.5 ? 1 : 0 };
 }
 
 export interface HistoryOptions {
@@ -53,30 +49,20 @@ export interface HistoryOptions {
   endS: number;
   /** Number of days (default 21). */
   days?: number;
-  /** If true, the last 7 days get larger sway and slower reactions (so the week-over-week rule has something to show). */
-  drift?: boolean;
 }
 
-/** Synthetic history: per day one balance test, one steps test, one status packet, rare FALL/FOG events. Chronological. */
+/** Synthetic history: per day one STATUS packet, 0..3 FOG episodes, rare FALL events. Chronological. */
 export function simulateHistory(opts: HistoryOptions): Packet[] {
   const rng = makeRng(opts.seed ?? 1);
   const days = opts.days ?? 21;
   const out: Packet[] = [];
   for (let d = days - 1; d >= 0; d--) {
     const dayStart = opts.endS - (d + 1) * DAY_S;
-    const recent = d < 7;
-    const swayF = opts.drift && recent ? 1.3 : 1;
-    const reactF = opts.drift && recent ? 1.25 : 1;
     const at = (hour: number) => dayStart + Math.floor(hour * 3600 + rng() * 3600);
-    out.push(balancePacket(rng, at(9), swayF));
-    out.push(stepsPacket(rng, at(10), reactF));
-    out.push({ version: 1, type: PacketType.STATUS, timestampS: at(20), valueA: around(rng, 3800 - (days - d) * 10, 20), latE7: null, lonE7: null, valueB: 0 });
-    const r = rng();
-    if (r < 0.05) {
-      out.push({ version: 1, type: PacketType.FALL_EVENT, timestampS: at(15), valueA: around(rng, 4000, 1500), latE7: FAKE_LAT_E7, lonE7: FAKE_LON_E7, valueB: rng() < 0.5 ? 1 : 0 });
-    } else if (r < 0.15) {
-      out.push({ version: 1, type: PacketType.FOG_EVENT, timestampS: at(13), valueA: around(rng, 6000, 3000), latE7: null, lonE7: null, valueB: 0 });
-    }
+    out.push(statusPacket(rng, at(20), 3800 - (days - d) * 10));
+    const fogCount = Math.floor(rng() * 4); // 0..3, invented
+    for (let i = 0; i < fogCount; i++) out.push(fogPacket(rng, at(9 + i * 3)));
+    if (rng() < 0.05) out.push(fallPacket(rng, at(15)));
   }
   return out.sort((a, b) => a.timestampS - b.timestampS);
 }
@@ -100,11 +86,7 @@ export function startLiveSimulation(onBytes: (bytes: Uint8Array) => void, opts: 
   const timer = setInterval(() => {
     const ts = now();
     const r = rng();
-    const p: Packet =
-      r < 0.4 ? balancePacket(rng, ts, 1)
-      : r < 0.8 ? stepsPacket(rng, ts, 1)
-      : r < 0.9 ? { version: 1, type: PacketType.STATUS, timestampS: ts, valueA: around(rng, 3800, 50), latE7: null, lonE7: null, valueB: 0 }
-      : { version: 1, type: PacketType.FALL_EVENT, timestampS: ts, valueA: around(rng, 4000, 1500), latE7: FAKE_LAT_E7, lonE7: FAKE_LON_E7, valueB: rng() < 0.5 ? 1 : 0 };
+    const p: Packet = r < 0.5 ? statusPacket(rng, ts, 3800) : r < 0.9 ? fogPacket(rng, ts) : fallPacket(rng, ts);
     onBytes(encode(p));
   }, opts.intervalMs ?? 3000);
   return () => clearInterval(timer);

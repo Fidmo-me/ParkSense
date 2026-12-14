@@ -33,7 +33,7 @@
 date,commit_fw,place,place_type,start_type,ref_lat_e7,ref_lon_e7,ref_accuracy_m,fix_no,ttff_s,lat_e7,lon_e7,error_m,sats,hdop,weather,notes
 ```
 
-Координаты в формате ×1e7 для сопоставления с форматом BLE-пакета (см. `firmware/core/PROTOCOL.md`, когда будет создан).
+Координаты в формате ×1e7 для сопоставления с форматом BLE-пакета (см. `firmware/core/PROTOCOL.md`).
 
 ## Критерии прохождения (как в плане)
 

@@ -3,7 +3,12 @@
 
 Project convention (what the firmware and the models see):
 
-* channel order, always: ``ax, ay, az, gx, gy, gz`` (6 columns per sample row);
+* channel names, in canonical order: ``ax, ay, az, gx, gy, gz`` (``PROJECT_CHANNELS``).
+  A dataset config maps native columns to an ordered SUBSET of these names, always kept in
+  canonical order. Accelerometer-only datasets (Kaggle FoG, Daphnet) use ``ax, ay, az``
+  (``ACCEL_CHANNELS``). Which channels each task (fall, FoG) is trained on is an open team
+  decision; whatever is chosen, the firmware must feed the model the same channels in the
+  same order;
 * accelerometer in g (1 g = 9.80665 m/s^2), gyroscope in deg/s;
 * sample rate 100 Hz (``PROJECT_RATE_HZ``);
 * body frame (PROPOSAL, must be confirmed against the IMU mounting in the CAD model):
@@ -11,81 +16,112 @@ Project convention (what the firmware and the models see):
   so a user standing still reads about +1 g on z. Gyro rotation follows the right-hand rule
   about the same axes.
 
-Everything here is stdlib-only. A "recording" is a sequence of rows, each row a sequence of
-floats (one value per channel). numpy arrays work too (anything indexable), but results are
-plain ``list[list[float]]``.
+Data layout: a recording is a float ``np.ndarray`` of shape ``(n_samples, n_channels)``, one
+row per sample. Functions accept anything ``np.asarray`` understands (nested lists too) and
+return new float64 arrays; they never modify their input.
 
 TODO (not implemented, students decide):
 * Gravity / orientation handling: datasets mount the sensor differently (waist, lower back,
-  wrist). Decide whether to rotate to the belt frame, estimate gravity direction and
-  remove or keep it, or rely on rotation-invariant features such as the vector magnitude.
-* Anti-alias low-pass filtering before downsampling (linear interpolation alone aliases when
-  the source rate is well above 100 Hz).
+  wrist). Decide whether to rotate to the belt frame, estimate the gravity direction and
+  remove or keep it, or work in a representation that does not depend on orientation.
 * Presets for SisFall and Kaggle FoG: fill them in only after reading each dataset's own
   documentation (sensor range, bit depth, axis directions). Nothing is assumed here.
 """
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any
 
-PROJECT_RATE_HZ = 100.0
-PROJECT_CHANNELS: tuple[str, ...] = ("ax", "ay", "az", "gx", "gy", "gz")
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+from scipy.signal import resample_poly
 
-Row = Sequence[float]
+PROJECT_RATE_HZ = 100.0
+ACCEL_CHANNELS: tuple[str, ...] = ("ax", "ay", "az")
+GYRO_CHANNELS: tuple[str, ...] = ("gx", "gy", "gz")
+PROJECT_CHANNELS: tuple[str, ...] = ACCEL_CHANNELS + GYRO_CHANNELS
+
+Recording = NDArray[np.float64]  # shape (n_samples, n_channels)
 
 
 @dataclass(frozen=True)
 class ChannelSpec:
-    """How to build one project channel from one native column.
+    """How to build one project channel ``name`` from one native column ``source``.
 
-    ``out = raw[source] * scale + offset``. A negative ``scale`` flips the axis direction.
+    ``out = raw[:, source] * scale + offset``. A negative ``scale`` flips the axis direction.
     """
 
+    name: str
     source: int
     scale: float = 1.0
     offset: float = 0.0
 
+    def __post_init__(self) -> None:
+        if self.name not in PROJECT_CHANNELS:
+            raise ValueError(f"unknown channel {self.name!r}, expected one of {PROJECT_CHANNELS}")
+        if self.source < 0:
+            raise ValueError(f"channel {self.name!r}: source column must be >= 0")
+
 
 @dataclass(frozen=True)
 class DatasetConfig:
-    """Description of a dataset's native layout; ``channels`` follows ``PROJECT_CHANNELS``."""
+    """Description of a dataset's native layout.
+
+    ``channels`` lists the project channels this dataset provides: a non-empty subset of
+    ``PROJECT_CHANNELS`` without duplicates, in canonical order (so ``ax`` always comes before
+    ``az``, and accelerometer before gyroscope). The converted recording has one column per
+    entry, in that order; ``channel_names`` gives the names.
+    """
 
     name: str
     sample_rate_hz: float
     channels: tuple[ChannelSpec, ...]
 
     def __post_init__(self) -> None:
-        if self.sample_rate_hz <= 0:
+        if not self.sample_rate_hz > 0:
             raise ValueError("sample_rate_hz must be positive")
-        if len(self.channels) != len(PROJECT_CHANNELS):
-            raise ValueError(f"expected {len(PROJECT_CHANNELS)} channels, got {len(self.channels)}")
+        if not self.channels:
+            raise ValueError("a dataset config needs at least one channel")
+        names = self.channel_names
+        if len(set(names)) != len(names):
+            raise ValueError(f"duplicate channels in {names}")
+        canonical = tuple(c for c in PROJECT_CHANNELS if c in names)
+        if names != canonical:
+            raise ValueError(f"channels must follow the canonical order {canonical}, got {names}")
+
+    @property
+    def channel_names(self) -> tuple[str, ...]:
+        return tuple(c.name for c in self.channels)
 
     @classmethod
     def from_dict(cls, cfg: Mapping[str, Any]) -> DatasetConfig:
         """Build from a plain dict (e.g. parsed JSON).
 
-        Example::
+        Example (accelerometer only)::
 
-            {"name": "demo", "sample_rate_hz": 200,
-             "channels": {"ax": {"source": 3, "scale": 0.004}, ..., "gz": {"source": 2}}}
+            {"name": "demo", "sample_rate_hz": 128,
+             "channels": {"ax": {"source": 3, "scale": 0.1}, "ay": {"source": 2},
+                          "az": {"source": 1, "scale": -1.0}}}
 
-        Every project channel name must be present; ``scale`` defaults to 1, ``offset`` to 0.
+        The keys of ``channels`` choose the channel subset; the key order does not matter, the
+        result is always in canonical order. ``scale`` defaults to 1, ``offset`` to 0.
         """
         chans = cfg["channels"]
-        missing = [c for c in PROJECT_CHANNELS if c not in chans]
-        if missing:
-            raise ValueError(f"config {cfg.get('name')!r} lacks channels: {missing}")
+        unknown = [c for c in chans if c not in PROJECT_CHANNELS]
+        if unknown:
+            raise ValueError(f"config {cfg.get('name')!r} has unknown channels: {unknown}")
         specs = tuple(
             ChannelSpec(
+                name=c,
                 source=int(chans[c]["source"]),
                 scale=float(chans[c].get("scale", 1.0)),
                 offset=float(chans[c].get("offset", 0.0)),
             )
             for c in PROJECT_CHANNELS
+            if c in chans
         )
         return cls(
             name=str(cfg["name"]),
@@ -105,91 +141,127 @@ def lsb_to_physical(full_scale: float, bits: int) -> float:
     return 2.0 * full_scale / (2**bits)
 
 
-def apply_mapping(rows: Sequence[Row], config: DatasetConfig) -> list[list[float]]:
-    """Reorder columns, change signs and units to the project convention (no resampling)."""
-    out: list[list[float]] = []
-    for n, row in enumerate(rows):
-        try:
-            out.append([row[c.source] * c.scale + c.offset for c in config.channels])
-        except IndexError as exc:
-            raise ValueError(f"row {n} has {len(row)} columns, too few for the mapping") from exc
-    return out
+def _as_recording(x: ArrayLike, what: str = "recording") -> Recording:
+    arr = np.asarray(x, dtype=np.float64)
+    if arr.ndim != 2:
+        raise ValueError(f"{what} must be 2-D (n_samples, n_channels), got shape {arr.shape}")
+    return arr
 
 
-def _check_rectangular(rows: Sequence[Row]) -> int:
-    width = len(rows[0])
-    for n, row in enumerate(rows):
-        if len(row) != width:
-            raise ValueError(f"row {n} has {len(row)} columns, expected {width}")
-    return width
+def apply_mapping(raw: ArrayLike, config: DatasetConfig) -> Recording:
+    """Select columns, change signs and units to the project convention (no resampling).
 
-
-def resample_linear(
-    rows: Sequence[Row], src_rate_hz: float, dst_rate_hz: float = PROJECT_RATE_HZ
-) -> list[list[float]]:
-    """Linearly interpolate a uniformly sampled recording to ``dst_rate_hz``.
-
-    Output sample ``k`` sits at time ``k / dst_rate_hz``; the first sample is kept and the
-    output stops at the last instant covered by the input (no extrapolation), so
-    ``n_out = floor((n - 1) * dst / src) + 1``.
+    Returns shape ``(n_samples, len(config.channels))``, columns in ``config.channel_names``
+    order.
     """
-    if src_rate_hz <= 0 or dst_rate_hz <= 0:
+    arr = _as_recording(raw, "raw recording")
+    need = max(c.source for c in config.channels) + 1
+    if arr.shape[1] < need:
+        raise ValueError(f"recording has {arr.shape[1]} columns, the mapping needs {need}")
+    src = [c.source for c in config.channels]
+    scale = np.array([c.scale for c in config.channels])
+    offset = np.array([c.offset for c in config.channels])
+    return arr[:, src] * scale + offset
+
+
+def select_channels(x: ArrayLike, have: Sequence[str], want: Sequence[str]) -> NDArray:
+    """Keep only channels ``want`` (in that order) from the last axis of ``x``.
+
+    ``have`` names the channels currently on the last axis. Works on a recording
+    ``(n_samples, n_channels)`` and on windows ``(n_windows, window_len, n_channels)``, e.g. to
+    train an accelerometer-only model on a dataset that also has gyroscope channels.
+    Returns a copy.
+    """
+    arr = np.asarray(x)
+    have, want = tuple(have), tuple(want)
+    if arr.ndim == 0 or arr.shape[-1] != len(have):
+        raise ValueError(f"last axis of x has shape {arr.shape}, expected {len(have)} channels")
+    missing = [c for c in want if c not in have]
+    if missing or not want:
+        raise ValueError(f"cannot select {want} from {have} (missing: {missing})")
+    return arr[..., [have.index(c) for c in want]]
+
+
+def rate_ratio(src_rate_hz: float, dst_rate_hz: float, max_denominator: int = 1000) -> Fraction:
+    """``dst / src`` as a fraction ``up / down`` with ``down <= max_denominator``.
+
+    Raises ``ValueError`` if no such fraction is within 1e-6 (relative) of the true ratio;
+    use ``resample_timestamps`` for such recordings.
+    """
+    if not (src_rate_hz > 0 and dst_rate_hz > 0):
         raise ValueError("sample rates must be positive")
-    n = len(rows)
-    if n == 0:
-        return []
-    width = _check_rectangular(rows)
-    if n == 1:
-        return [list(rows[0])]
-    n_out = math.floor((n - 1) * dst_rate_hz / src_rate_hz + 1e-9) + 1
-    step = src_rate_hz / dst_rate_hz
-    out: list[list[float]] = []
-    for k in range(n_out):
-        pos = k * step
-        i = min(int(pos + 1e-9), n - 2)
-        frac = min(max(pos - i, 0.0), 1.0)
-        a, b = rows[i], rows[i + 1]
-        out.append([a[j] + (b[j] - a[j]) * frac for j in range(width)])
-    return out
+    exact = dst_rate_hz / src_rate_hz
+    ratio = Fraction(exact).limit_denominator(max_denominator)
+    if abs(float(ratio) - exact) > 1e-6 * exact:
+        raise ValueError(
+            f"rate ratio {dst_rate_hz}/{src_rate_hz} is not close to a fraction with "
+            f"denominator <= {max_denominator}"
+        )
+    return ratio
+
+
+def resample_uniform(
+    x: ArrayLike,
+    src_rate_hz: float,
+    dst_rate_hz: float = PROJECT_RATE_HZ,
+    max_denominator: int = 1000,
+    padtype: str = "line",
+) -> Recording:
+    """Resample a uniformly sampled recording from ``src_rate_hz`` to ``dst_rate_hz``.
+
+    Uses ``scipy.signal.resample_poly`` with ``up / down = rate_ratio(src, dst)``. The
+    polyphase filter is a Kaiser-windowed FIR low-pass at the lower of the two Nyquist
+    frequencies, so downsampling is anti-aliased (content above ``dst_rate_hz / 2`` is
+    removed instead of folding back into the band). The filter is zero-phase: output sample
+    ``k`` sits at time ``k / dst_rate_hz``, same origin as the input, and
+    ``n_out = ceil(n_samples * up / down)``.
+
+    Edges: the filter needs samples beyond both ends of the recording. ``padtype="line"``
+    (passed to ``resample_poly``) assumes the signal continues along the straight line through
+    the first and last samples, so a constant offset such as gravity does not droop at the
+    edges (zero padding would pull it towards 0). The first and last ~10 output samples are
+    still less reliable than the rest. When upsampling, a constant input comes out with a small
+    ripple (about 1e-3 relative) from the windowed filter.
+    """
+    arr = _as_recording(x)
+    ratio = rate_ratio(src_rate_hz, dst_rate_hz, max_denominator)
+    if ratio == 1 or arr.shape[0] == 0:
+        return arr.copy()
+    return resample_poly(arr, ratio.numerator, ratio.denominator, axis=0, padtype=padtype)
 
 
 def resample_timestamps(
-    times_s: Sequence[float], rows: Sequence[Row], dst_rate_hz: float = PROJECT_RATE_HZ
-) -> list[list[float]]:
-    """Resample a non-uniformly sampled recording (strictly increasing ``times_s``).
+    times_s: ArrayLike, x: ArrayLike, dst_rate_hz: float = PROJECT_RATE_HZ
+) -> Recording:
+    """Resample a non-uniformly sampled recording (strictly increasing ``times_s``, seconds).
 
-    Output times are ``times_s[0] + k / dst_rate_hz`` for every k that stays within the input.
+    Output times are ``times_s[0] + k / dst_rate_hz`` for every k that stays within the input;
+    each channel is linearly interpolated with ``np.interp``.
+
+    WARNING: this does NOT anti-alias. Linear interpolation only reads the two neighbouring
+    samples, so if the input rate is well above ``dst_rate_hz``, content above
+    ``dst_rate_hz / 2`` aliases into the band. For such data, low-pass filter first, or
+    interpolate onto a uniform grid at about the native rate and then call
+    ``resample_uniform``.
     """
-    if dst_rate_hz <= 0:
+    if not dst_rate_hz > 0:
         raise ValueError("dst_rate_hz must be positive")
-    if len(times_s) != len(rows):
-        raise ValueError("times_s and rows must have the same length")
-    n = len(rows)
-    if n == 0:
-        return []
-    width = _check_rectangular(rows)
-    for i in range(1, n):
-        if not times_s[i] > times_s[i - 1]:
-            raise ValueError(f"timestamps must be strictly increasing (index {i})")
-    if n == 1:
-        return [list(rows[0])]
-    t0, t_end = times_s[0], times_s[-1]
-    n_out = math.floor((t_end - t0) * dst_rate_hz + 1e-9) + 1
-    out: list[list[float]] = []
-    i = 0
-    for k in range(n_out):
-        t = t0 + k / dst_rate_hz
-        while i < n - 2 and times_s[i + 1] < t:
-            i += 1
-        span = times_s[i + 1] - times_s[i]
-        frac = min(max((t - times_s[i]) / span, 0.0), 1.0)
-        a, b = rows[i], rows[i + 1]
-        out.append([a[j] + (b[j] - a[j]) * frac for j in range(width)])
-    return out
+    t = np.asarray(times_s, dtype=np.float64)
+    arr = _as_recording(x)
+    if t.ndim != 1 or t.shape[0] != arr.shape[0]:
+        raise ValueError("times_s must be 1-D with one timestamp per row of x")
+    if arr.shape[0] <= 1:
+        return arr.copy()
+    bad = np.flatnonzero(~(np.diff(t) > 0))  # also catches NaN
+    if bad.size:
+        raise ValueError(f"timestamps must be strictly increasing (index {bad[0] + 1})")
+    n_out = int(np.floor((t[-1] - t[0]) * dst_rate_hz + 1e-9)) + 1
+    t_out = t[0] + np.arange(n_out) / dst_rate_hz
+    return np.column_stack([np.interp(t_out, t, arr[:, j]) for j in range(arr.shape[1])])
 
 
 def convert_recording(
-    rows: Sequence[Row], config: DatasetConfig, dst_rate_hz: float = PROJECT_RATE_HZ
-) -> list[list[float]]:
-    """Native recording -> project convention: map columns/units, then resample."""
-    return resample_linear(apply_mapping(rows, config), config.sample_rate_hz, dst_rate_hz)
+    raw: ArrayLike, config: DatasetConfig, dst_rate_hz: float = PROJECT_RATE_HZ
+) -> Recording:
+    """Native recording -> project convention: map columns/units, then ``resample_uniform``."""
+    return resample_uniform(apply_mapping(raw, config), config.sample_rate_hz, dst_rate_hz)
