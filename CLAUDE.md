@@ -1,0 +1,78 @@
+# ParkSense: notes for Claude Code
+
+Student project for the Hardware Control competition: a belt-worn fall / freezing-of-gait
+detector (ESP32-S3 + IMU + LTE modem) and a home rehabilitation station, plus a display-only PWA.
+Educational prototype, **not a medical device**. Plans: `PLAN.md`, `CODE_PLAN.md` (Russian).
+Decisions log: `docs/decisions.md`. Team of three, ~8 h/week each.
+
+## Layout
+
+| Path | What | Language |
+|---|---|---|
+| `firmware/core` | Hardware-independent logic (alarm, balance/CoP, steps, BLE packet, modem AT layer), `no_std`, host-tested | Rust |
+| `firmware/wearable` | Belt module firmware, ESP32-S3, `esp-idf-svc`, **own workspace and `esp` toolchain** | Rust |
+| `firmware/station` | Home station firmware (empty for now) | Rust |
+| `tools` | Laptop utilities (dataset conversion, parity checks) | Rust |
+| `ml` | Preprocessing, windowing, LOSO, metrics, model export | Python 3.12 |
+| `app` | PWA, zero dependencies, TS stripped by Node at build time | TypeScript |
+| `hardware/cad`, `hardware/sculta` | Enclosure drafts (OpenSCAD, Sculta) | |
+| `docs` | BOM, test protocols, research, consent forms, devlog | |
+
+The root `Cargo.toml` workspace contains only `firmware/core` and `tools`.
+
+## Commands (run before saying "done")
+
+```sh
+# Rust host workspace (from repo root)
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# ML (from ml/, use the venv: ml/.venv)
+.venv/Scripts/python -m ruff check .
+.venv/Scripts/python -m ruff format --check .
+.venv/Scripts/python -m pytest -q
+
+# PWA (from app/, needs Node >= 23.6 for TS type stripping)
+npm test
+npm run build
+```
+
+CI (`.github/workflows/ci.yml`) runs the same checks on push and PR. It does not build `firmware/wearable`.
+
+### ESP32-S3 firmware build (Windows)
+
+```powershell
+& "$HOME\export-esp.ps1"
+$env:CARGO_TARGET_DIR = "C:\t"   # short path, else esp-idf-sys fails with "Too long output directory"
+cd firmware/wearable; cargo build
+```
+
+- Never commit the absolute `C:\t` path into config files.
+- If ESP-IDF cloning breaks on network errors, finish it with
+  `git submodule update --init --recursive --depth 1` inside the ESP-IDF folder instead of deleting it.
+- `build.rs` uses `embuild` and needs `esp-idf-sys` as a direct dependency.
+
+## Rules
+
+- **Competition rule A3.3: the fall/FoG detector and the ML model are written by the team, not by AI.**
+  In `ml/` only scaffolding, tests and tooling may be AI-written. Do not implement the detector or
+  model logic, even when asked casually; leave stubs and explain.
+- Every substantial AI contribution gets a row in `AI_USAGE.md` (rule A3.3.3), including what was
+  and was not checked by hand.
+- AI-written files carry an `AI-DRAFT` header comment until the team has reviewed them. Keep it.
+- No automatic calls to emergency numbers (103/112). Test recipients are team members' phones.
+- The PWA only displays data and controls nothing. Trend messages are neutral and say "not a diagnosis".
+- Do not install heavy ML deps (torch) on this laptop: they live in the `train` extra.
+- Modem AT commands must match the SIMCom A76XX AT Command Manual (see `docs/research/modem-at-check.md`).
+- Claims in `docs/research` are marked verified / not verified. Never upgrade a claim to verified
+  without reopening the source.
+- Project name is **ParkSense** (not ParkinSense). Prices from Kazakh shops are in tenge.
+
+## Workflow
+
+- Work on a branch (`night-work` or a feature branch), never directly on `main`.
+- Commit and push only when asked. Commit messages: English, `area: summary` (e.g. `modem: ...`, `ml: ...`, `docs: ...`).
+- Code, comments and commit messages in English. Chat with the user in Russian.
+- Small steps: one change plus its test, run the checks, then move on.
+- Do not edit `.env`, secrets or `.claude/settings.local.json` unless asked.
