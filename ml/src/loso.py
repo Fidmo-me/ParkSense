@@ -31,15 +31,30 @@ class LeakageError(ValueError):
     """A subject appears on both sides of a train/test split."""
 
 
+def normalize_subject_id(subject: Hashable) -> Hashable:
+    """Canonical form of a subject id: strings lose edge whitespace and become upper case.
+
+    Team decision 2026-12-15 (``docs/decisions.md``): ``"SA01"``, ``"sa01"`` and ``" SA01"``
+    are the same person. Other values (e.g. integers) are returned unchanged. Spaces inside an
+    id are kept (``"SA 01"`` stays different from ``"SA01"``).
+    """
+    return subject.strip().upper() if isinstance(subject, str) else subject
+
+
 def _is_missing(subject: object) -> bool:
-    return subject is None or (isinstance(subject, float) and math.isnan(subject))
+    return (
+        subject is None
+        or (isinstance(subject, float) and math.isnan(subject))
+        or (isinstance(subject, str) and not subject)
+    )
 
 
 def _as_ids(subject_ids: ArrayLike) -> NDArray[np.object_]:
+    """Subject ids as a 1-D object array, normalised with ``normalize_subject_id``."""
     ids = np.asarray(subject_ids, dtype=object)
     if ids.ndim != 1:
         raise ValueError(f"subject_ids must be 1-D, got shape {ids.shape}")
-    return ids
+    return np.array([normalize_subject_id(s) for s in ids.tolist()], dtype=object).reshape(-1)
 
 
 def _as_indices(idx: ArrayLike, n: int, name: str) -> NDArray[np.intp]:
@@ -79,7 +94,9 @@ def loso_splits(
     Folds follow the SORTED order of the distinct subject ids (``LeaveOneGroupOut``
     behaviour), so the ids must be mutually comparable (all str or all int). Index arrays are
     ascending. Each fold is checked with ``assert_no_subject_leak`` before it is yielded.
-    Subject id ``None`` (or NaN, e.g. a missing value from pandas) is rejected.
+    Subject id ``None``, NaN (e.g. a missing value from pandas) or a blank string is rejected.
+    Ids are normalised first (``normalize_subject_id``), and the yielded held-out id is the
+    normalised one.
     """
     ids = _as_ids(subject_ids)
     if any(_is_missing(s) for s in ids):

@@ -161,17 +161,19 @@ def test_mixed_id_types_are_rejected_instead_of_silently_sorted() -> None:
         list(loso_splits([1, "1", "a", 2]))
 
 
-def test_ids_that_differ_only_in_spelling_are_distinct_subjects_known_gap() -> None:
-    """KNOWN GAP, not a feature: 'SA01', 'sa01' and ' SA01' are three people to this code.
+def test_ids_that_differ_only_in_case_or_edge_spaces_are_one_subject() -> None:
+    """Team decision 2026-12-15: subject ids are normalised (edge spaces stripped, upper case),
+    so one person spelled two ways cannot land on both sides of a fold."""
+    folds = {
+        held: test.tolist() for held, _, test in loso_splits(["SA01", "sa01", " SA01", "SA02"])
+    }
 
-    If one person is spelled two ways in the metadata, that person lands on both sides of a
-    fold and nothing here notices. Normalise ids when building ``WindowSet.subject_ids``
-    (and prefix them per dataset, e.g. ``"sisfall:SA01"``). If a check for this is added later,
-    update this test.
-    """
-    folds = [held_out for held_out, _, _ in loso_splits(["SA01", "sa01", " SA01", "SA02"])]
+    assert folds == {"SA01": [0, 1, 2], "SA02": [3]}
 
-    assert sorted(folds) == [" SA01", "SA01", "SA02", "sa01"]
+
+def test_leak_check_sees_through_spelling_differences() -> None:
+    with pytest.raises(LeakageError, match="SA01"):
+        assert_no_subject_leak(["SA01", "sa01 ", "SA02"], [0, 2], [1])
 
 
 def test_per_subject_confusions_add_up_to_the_confusion_of_all_windows() -> None:

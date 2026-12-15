@@ -84,7 +84,7 @@ DATA = {"s1": [0, 0, 1, 1], "s2": [0, 1, 0, 0, 0], "s3": [0, 0, 0]}
 
 def test_one_fold_per_subject_with_its_own_window_counts():
     results = evaluate_loso(make_set(DATA), Oracle)
-    assert [r.held_out for r in results] == ["s1", "s2", "s3"]
+    assert [r.held_out for r in results] == ["S1", "S2", "S3"]  # normalised ids
     assert [r.n_test for r in results] == [4, 5, 3]
     assert [r.n_train for r in results] == [8, 7, 9]
 
@@ -215,7 +215,7 @@ def test_fold_csv_has_protocol_columns_and_one_row_per_fold(tmp_path):
     with path.open(newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     assert tuple(rows[0].keys()) == FOLD_CSV_COLUMNS
-    assert [r["held_out_subject"] for r in rows] == ["s1", "s2", "s3"]
+    assert [r["held_out_subject"] for r in rows] == ["S1", "S2", "S3"]
     first = rows[0]
     assert (first["tp"], first["fn"], first["fp"], first["tn"]) == ("2", "0", "2", "0")
     assert float(first["n_adl_hours"]) == pytest.approx(2 * 0.5 / 3600)

@@ -137,3 +137,23 @@ def test_binarize_per_subject_and_pooled():
     assert pooled(per.values()) == Confusion(tp=1, fp=1, tn=1, fn=1)
     with pytest.raises(ValueError):
         per_subject_confusions(subj, y_true, y_pred[:3])
+
+
+def test_normalize_subject_id_strips_edges_and_upper_cases_strings():
+    from loso import normalize_subject_id
+
+    assert normalize_subject_id(" sa01\t") == "SA01"
+    assert normalize_subject_id("a9e866") == "A9E866"
+    assert normalize_subject_id(7) == 7  # integers are left alone
+    assert normalize_subject_id("sisfall:sa01") == "SISFALL:SA01"
+
+
+def test_blank_subject_id_is_rejected_like_a_missing_one():
+    with pytest.raises(ValueError, match="None/NaN"):
+        list(loso_splits(["SA01", "  ", "SA02"]))
+
+
+def test_per_subject_confusions_merge_spellings_of_one_subject():
+    per = per_subject_confusions(["SA01", "sa01", "SA02"], [1, 0, 0], [1, 1, 0])
+    assert list(per) == ["SA01", "SA02"]
+    assert per["SA01"] == Confusion(tp=1, fp=1)
