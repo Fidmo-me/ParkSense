@@ -38,6 +38,14 @@
 date,commit,model,window_s,step_s,held_out_subject,n_fog_events,n_nonfog_hours,event_tp,event_fn,window_tp,window_fn,window_fp,window_tn,event_sensitivity,window_sensitivity,fp_per_hour,detection_delay_s_median
 ```
 
+Примечание (15.12.2026): `ml/src/evaluate.py` пишет таблицу в раскладке протокола 01. Для FoG
+её запускают с `--positive 1 2 3` (решение №21) на файле из `ml/src/fog_dataset.py`.
+Соответствие колонок: `n_fall_events` → `n_fog_events`, `n_adl_hours` → `n_nonfog_hours`,
+`detected_fall_events` → `event_tp`, `n_fall_events − detected_fall_events` → `event_fn`,
+`tp/fn/fp/tn` → `window_*`, `sensitivity` → `window_sensitivity`. Ложные тревоги считаются
+двумя способами: `fp_per_hour` по окнам и `false_alarm_events_per_hour` по событиям.
+`detection_delay_s_median` скрипт **не считает**, это пока не сделано.
+
 ## Критерии прохождения (как в плане)
 
 Чувствительность ≥70% (по объединённым фолдам, цель ≥80%). Если не достигнута, это записывается и объясняется, а при нехватке времени используется решение о сокращении (CODE_PLAN.md, раздел 11).

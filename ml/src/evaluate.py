@@ -302,7 +302,8 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"{s.pooled.specificity:.3f}  false alarms per hour: {s.fp_per_hour:.2f}")  # fmt: skip
     print(f"per-subject sensitivity: mean {s.mean_sensitivity:.3f}, std {s.std_sensitivity:.3f}")
     if s.events is not None:
-        print(f"fall events: {s.events.n_events}, detected: {s.events.n_detected} "
+        print(f"events (positive classes {' '.join(map(str, args.positive))}): "
+              f"{s.events.n_events}, detected: {s.events.n_detected} "
               f"(event sensitivity {s.events.sensitivity:.3f}); false alarm events: "
               f"{s.events.n_false_alarms} ({s.false_alarm_events_per_hour:.2f} per hour)")  # fmt: skip
     print(f"per-fold rows written to {args.out}")

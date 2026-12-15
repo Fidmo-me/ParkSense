@@ -44,13 +44,20 @@ Data layout: a recording is a float array `(n_samples, n_channels)`; windows are
   --step-s 0.5 --out runs/gb.csv --commit <git hash>`. The threshold baseline runs through the
   same harness with `evaluate:threshold_baseline_model` (an adapter that calls the team's
   `tune_threshold` in `fit` and `impact_threshold_detect` per window in `predict`). `windows.npz` for SisFall
-  comes from `sisfall_dataset.py` (below); for Kaggle FoG there is no builder yet.
+  comes from `sisfall_dataset.py`, for Kaggle FoG from `fog_dataset.py` (both below).
 - `sisfall_dataset.py` — SisFall trials -> `WindowSet` at 100 Hz in the project frame (ADXL345 +
   ITG3200, scale from the dataset Readme, axis signs from the paper, the gravity sign measured
   on the data). Labels follow team decision 18: the whole fall trial is 1, the whole activity
   trial 0. Example: `python src/sisfall_dataset.py data/raw/sisfall/SisFall_dataset
   --window-s 2 --step-s 0.5 --out data/processed/sisfall_w2_s0.5.npz` (window size and step
   are the team's choice and must be given).
+- `fog_dataset.py` — Kaggle FoG (`train/tdcsfog`, `train/defog`) -> `WindowSet` at 100 Hz, in g,
+  accelerometer only. Labels 1/2/3 = StartHesitation/Turn/Walking (decision 21; score with
+  `evaluate.py --positive 1 2 3`); defog windows with any `Valid = false` sample are dropped
+  and each valid stretch is its own recording (decision 22); a class labels a window if it
+  covers >= `--min-overlap` of it (default 0.5, decision 23, to be confirmed). Example:
+  `python src/fog_dataset.py "data/raw/competition/Competition Dataset" --window-s 2
+  --step-s 0.5 --out data/processed/fog_w2_s0.5.npz`.
 - `parity.py` — writes `firmware/core/testdata/window_vectors.txt`, which a Rust test uses to
   check that the firmware cuts windows exactly like `windowing.py`. Rerun after a deliberate
   change to the windowing: `python src/parity.py`.
