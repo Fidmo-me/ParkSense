@@ -275,3 +275,22 @@ def event_counts(y_true: ArrayLike, y_pred: ArrayLike, min_gap: int = 1) -> Even
     detected = sum(bool(p[a:b].any()) for a, b in events)
     false_alarms = sum(not t[a:b].any() for a, b in _runs(p, min_gap))
     return EventCounts(len(events), int(detected), int(false_alarms))
+
+
+def detection_delays(y_true: ArrayLike, y_pred: ArrayLike) -> list[int]:
+    """For each DETECTED event in one time-ordered recording: window steps from the event's
+    first window to the first positive prediction inside the event.
+
+    Missed events are left out. Alarms that start before an event do not count for it.
+    ``evaluate.py`` turns steps into seconds as ``steps * step_s + window_s`` (the alarm is
+    known when its window ends); see ``docs/test-protocols/02-fog-model.md`` for the bias.
+    """
+    t, p = _as_binary(y_true, "y_true"), _as_binary(y_pred, "y_pred")
+    if t.shape != p.shape:
+        raise ValueError("y_true and y_pred must have the same length")
+    out = []
+    for a, b in _runs(t, 1):
+        hits = np.flatnonzero(p[a:b])
+        if hits.size:
+            out.append(int(hits[0]))
+    return out

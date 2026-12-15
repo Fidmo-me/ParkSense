@@ -468,3 +468,64 @@ def test_shuffled_windows_are_put_back_in_time_order_before_counting_events():
     )
     ev = evaluate_loso(ws, AlwaysOne)[0].events
     assert (ev.n_events, ev.n_detected, ev.n_false_alarms) == (2, 2, 0)
+
+
+def test_detection_delay_per_fold_and_in_csv(tmp_path):
+    class LateByOne(AlwaysOne):
+        """Alarms on every window except the first one of each recording."""
+
+        def predict(self, windows):
+            out = np.ones(len(windows), dtype=np.int64)
+            out[0] = 0
+            return out
+
+    # s1: labels 0 0 1 1 (event starts at index 2) -> first alarm inside the event at once;
+    # s2: labels 0 1 0 0 0 -> event at index 1, alarm at index 1 -> delay 0 steps.
+    rec = with_recordings(make_set(DATA), ["a"] * 4 + ["b"] * 5 + ["c"] * 3)
+    results = evaluate_loso(rec, LateByOne)
+    assert [r.detection_delays for r in results] == [(0,), (0,), ()]
+    path = tmp_path / "f.csv"
+    write_folds_csv(results, path, model="m", window_s=2.0, step_s=0.5, commit="c", date="d")
+    with path.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    # delay in seconds = steps * step_s + window_s (end of the alarming window)
+    assert [r["detection_delay_s_median"] for r in rows] == ["2.0", "2.0", ""]
+
+
+def test_detection_delay_counts_steps_from_the_first_event_window():
+    labels = [0, 1, 1, 1, 0]
+    ws = WindowSet(
+        np.zeros((5, 4, 2), dtype=np.float32), labels,
+        np.array(["s1"] * 4 + ["s2"], dtype=object), np.array([0, 1, 2, 3, 0]),
+        recording_ids=np.array(["r"] * 4 + ["x"], dtype=object),
+    )  # fmt: skip
+
+    class ThirdWindow(AlwaysOne):
+        def predict(self, windows):
+            out = np.zeros(len(windows), dtype=np.int64)
+            if len(windows) == 4:
+                out[3] = 1  # event occupies windows 1-3; alarm on the third of them
+            return out
+
+    results = evaluate_loso(ws, ThirdWindow)
+    assert results[0].detection_delays == (2,)
+    s = summarize(results, step_s=0.5)
+    assert s.detection_delay_steps_median == 2.0
+
+
+def test_summary_uses_the_median_delay_not_the_mean():
+    labels = [1, 0, 1, 0, 1, 1, 1, 1, 0]
+    preset = np.array([1, 0, 1, 0, 0, 0, 0, 1, 0])  # delays 0, 0 and 3 steps
+    ws = WindowSet(
+        np.zeros((10, 4, 2), dtype=np.float32), labels + [0],
+        np.array(["s1"] * 9 + ["s2"], dtype=object), np.array(list(range(9)) + [0]),
+        recording_ids=np.array(["r"] * 9 + ["x"], dtype=object),
+    )  # fmt: skip
+
+    class Preset(AlwaysOne):
+        def predict(self, windows):
+            return preset if len(windows) == 9 else np.zeros(len(windows), dtype=np.int64)
+
+    results = evaluate_loso(ws, Preset)
+    assert results[0].detection_delays == (0, 0, 3)
+    assert summarize(results, step_s=0.5).detection_delay_steps_median == 0.0  # mean would be 1

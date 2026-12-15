@@ -43,6 +43,7 @@ from loso import (
     EventCounts,
     binarize,
     confusion_counts,
+    detection_delays,
     event_counts,
     false_alarms_per_hour,
     loso_splits,
@@ -62,6 +63,7 @@ class FoldResult:
     n_train: int
     n_test: int
     events: EventCounts | None = None  # None when the WindowSet has no recording ids
+    detection_delays: tuple[int, ...] | None = None  # window steps, one per detected event
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,7 @@ class Summary:
     n_subjects_with_events: int
     events: EventCounts | None = None
     false_alarm_events_per_hour: float = math.nan
+    detection_delay_steps_median: float = math.nan
 
 
 def _check_predictions(pred: object, n: int) -> np.ndarray:
@@ -90,17 +93,20 @@ def _check_predictions(pred: object, n: int) -> np.ndarray:
 
 def _fold_events(
     ws: WindowSet, test_idx: np.ndarray, truth: np.ndarray, pred: np.ndarray
-) -> EventCounts | None:
-    """Sum of ``event_counts`` over the recordings of the held-out subject, each in time order."""
+) -> tuple[EventCounts, tuple[int, ...]] | None:
+    """``event_counts`` summed and ``detection_delays`` joined over the recordings of the
+    held-out subject, each recording in time order."""
     if ws.recording_ids is None:
         return None
     recs = ws.recording_ids[test_idx]
-    total = EventCounts()
+    total, delays = EventCounts(), []
     for rec in dict.fromkeys(recs.tolist()):
         mine = np.flatnonzero(recs == rec)
         order = mine[np.argsort(ws.starts[test_idx][mine], kind="stable")]
-        total = total + event_counts(truth[test_idx][order], pred[order])
-    return total
+        t, p = truth[test_idx][order], pred[order]
+        total = total + event_counts(t, p)
+        delays += detection_delays(t, p)
+    return total, tuple(delays)
 
 
 def evaluate_loso(
@@ -117,13 +123,15 @@ def evaluate_loso(
         pred = binarize(
             _check_predictions(model.predict(ws.windows[test_idx]), test_idx.size), positive
         )
+        ev = _fold_events(ws, test_idx, truth, pred)
         results.append(
             FoldResult(
                 held_out=held_out,
                 confusion=confusion_counts(truth[test_idx], pred),
                 n_train=int(train_idx.size),
                 n_test=int(test_idx.size),
-                events=_fold_events(ws, test_idx, truth, pred),
+                events=None if ev is None else ev[0],
+                detection_delays=None if ev is None else ev[1],
             )
         )
     return results
@@ -139,11 +147,12 @@ def summarize(results: Sequence[FoldResult], step_s: float) -> Summary:
     total = pooled([r.confusion for r in results])
     sens = [r.confusion.sensitivity for r in results]
     sens = [s for s in sens if not math.isnan(s)]
-    events = None
+    events, all_delays = None, []
     if results and all(r.events is not None for r in results):
         events = EventCounts()
         for r in results:
             events = events + r.events
+            all_delays += list(r.detection_delays or ())
     return Summary(
         pooled=total,
         fp_per_hour=false_alarms_per_hour(total.fp, total.n_negative, step_s),
@@ -157,6 +166,7 @@ def summarize(results: Sequence[FoldResult], step_s: float) -> Summary:
             if events is not None
             else math.nan
         ),
+        detection_delay_steps_median=float(np.median(all_delays)) if all_delays else math.nan,
     )
 
 
@@ -200,7 +210,7 @@ FOLD_CSV_COLUMNS = (
     "date", "commit", "model", "window_s", "step_s", "held_out_subject", "n_fall_events",
     "n_adl_hours", "tp", "fn", "fp", "tn", "sensitivity", "fp_per_hour", "model_size_kb",
     "quantized", "detected_fall_events", "false_alarm_events", "event_sensitivity",
-    "false_alarm_events_per_hour",
+    "false_alarm_events_per_hour", "detection_delay_s_median",
 )  # fmt: skip
 
 
@@ -223,9 +233,11 @@ def write_folds_csv(
     """One row per fold in the column order of ``FOLD_CSV_COLUMNS``.
 
     Undefined values (sensitivity without events, rate without negative data) are left empty.
-    The event columns (``n_fall_events`` and the last four) need recording ids in the
+    The event columns (``n_fall_events`` and the last five) need recording ids in the
     ``WindowSet`` and are empty without them. ``n_adl_hours`` is the time covered by negative
-    windows; both per-hour rates use it.
+    windows; both per-hour rates use it. ``detection_delay_s_median`` is the median over the
+    fold's detected events of ``steps * step_s + window_s``: from the start of the event's first
+    window to the end of the first alarming window inside it (an upper bound, see protocol 02).
     """
     with Path(path).open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -235,14 +247,18 @@ def write_folds_csv(
             hours = c.n_negative * step_s / 3600.0
             e = r.events
             if e is None:
-                ev = ["", "", "", "", ""]
+                ev = ["", "", "", "", "", ""]
             else:
+                delay = ""
+                if r.detection_delays:
+                    delay = _num(float(np.median(r.detection_delays)) * step_s + window_s)
                 ev = [
                     e.n_events,
                     e.n_detected,
                     e.n_false_alarms,
                     _num(e.sensitivity),
                     _num(false_alarms_per_hour(e.n_false_alarms, c.n_negative, step_s)),
+                    delay,
                 ]
             w.writerow([
                 date, commit, model, window_s, step_s, r.held_out, ev[0], repr(hours),
@@ -306,6 +322,9 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"{s.events.n_events}, detected: {s.events.n_detected} "
               f"(event sensitivity {s.events.sensitivity:.3f}); false alarm events: "
               f"{s.events.n_false_alarms} ({s.false_alarm_events_per_hour:.2f} per hour)")  # fmt: skip
+        if not math.isnan(s.detection_delay_steps_median):
+            delay_s = s.detection_delay_steps_median * args.step_s + args.window_s
+            print(f"median detection delay: {delay_s:.2f} s (upper bound, see protocol 02)")
     print(f"per-fold rows written to {args.out}")
     return 0
 

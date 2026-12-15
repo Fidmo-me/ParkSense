@@ -206,3 +206,21 @@ def test_event_counts_add_up():
     assert EventCounts(2, 1, 3) + EventCounts(1, 1, 0) == EventCounts(3, 2, 3)
     assert math.isnan(EventCounts(0, 0, 0).sensitivity)
     assert EventCounts(4, 3, 0).sensitivity == 0.75
+
+
+def test_detection_delays_in_window_steps():
+    from loso import detection_delays
+
+    #          event A: alarm 2 steps in   event B: missed   event C: alarm at once
+    y_true = [0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0]
+    y_pred = [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]
+    # The alarm at index 0 lies before event A and does not count for it.
+    assert detection_delays(y_true, y_pred) == [2, 0]
+
+
+def test_detection_delays_validation():
+    from loso import detection_delays
+
+    assert detection_delays([], []) == []
+    with pytest.raises(ValueError):
+        detection_delays([1, 0], [1])
