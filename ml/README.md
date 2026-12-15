@@ -43,8 +43,14 @@ Data layout: a recording is a float array `(n_samples, n_channels)`; windows are
   `python src/evaluate.py data/windows.npz models:build_gradient_boosting --window-s 2
   --step-s 0.5 --out runs/gb.csv --commit <git hash>`. The threshold baseline runs through the
   same harness with `evaluate:threshold_baseline_model` (an adapter that calls the team's
-  `tune_threshold` in `fit` and `impact_threshold_detect` per window in `predict`). Building `windows.npz` from SisFall or
-  FoG (label rule, channels, window size) is the team's step and is not written yet.
+  `tune_threshold` in `fit` and `impact_threshold_detect` per window in `predict`). `windows.npz` for SisFall
+  comes from `sisfall_dataset.py` (below); for Kaggle FoG there is no builder yet.
+- `sisfall_dataset.py` — SisFall trials -> `WindowSet` at 100 Hz in the project frame (ADXL345 +
+  ITG3200, scale from the dataset Readme, axis signs from the paper, the gravity sign measured
+  on the data). Labels follow team decision 18: the whole fall trial is 1, the whole activity
+  trial 0. Example: `python src/sisfall_dataset.py data/raw/sisfall/SisFall_dataset
+  --window-s 2 --step-s 0.5 --out data/processed/sisfall_w2_s0.5.npz` (window size and step
+  are the team's choice and must be given).
 - `parity.py` — writes `firmware/core/testdata/window_vectors.txt`, which a Rust test uses to
   check that the firmware cuts windows exactly like `windowing.py`. Rerun after a deliberate
   change to the windowing: `python src/parity.py`.
