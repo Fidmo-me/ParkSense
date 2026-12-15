@@ -2,7 +2,7 @@
 # Формат экспорта модели PSML (версия 1)
 
 Бинарный файл с int8-квантованными весами и тестовыми векторами. Пишется Python-кодом
-(`ml/src/export.py`), читается Rust-кодом: `firmware/core/src/psml.rs` (`Psml::parse`, все проверки ниже; добавлен 16.12.2026). Эталонный файл для сверки: `firmware/core/testdata/psml_golden.bin`, его пишет `ml/src/parity.py`, Python-тест проверяет, что он не устарел.
+(`ml/src/export.py`), читается Rust-кодом: `firmware/core/src/psml.rs` (`Psml::parse`, все проверки ниже; добавлен 16.12.2026). Эталонный файл для сверки: `firmware/core/testdata/psml_golden.bin`, его пишет `ml/src/parity.py`, Python-тест проверяет, что он не устарел. Проверить любой файл на ноутбуке тем же читателем: `cargo run -p parksense-tools -- verify-model путь/model.psml` (печатает тензоры, тестовые векторы и размер файла в КБ).
 Эталонная реализация записи и чтения: `ml/src/export.py`. Тесты: `ml/tests/test_export.py`.
 
 Это формат контейнера. Архитектура сети, порядок слоёв и арифметика вывода (округление,

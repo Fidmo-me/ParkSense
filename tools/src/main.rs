@@ -1,8 +1,144 @@
-// AI-DRAFT: placeholder written by an AI assistant (Claude Code); the team must review it.
-fn main() {
-    println!(
-        "parksense-tools: default alarm countdown = {} ms",
-        parksense_core::alarm::DEFAULT_COUNTDOWN_MS
+// AI-DRAFT: written by an AI assistant (Claude Code); the team must review it.
+//! Laptop utilities. Implemented: `verify-model <file.psml>` (validates a PSML model file with
+//! the same reader the firmware uses and prints its contents and size). Planned:
+//! `convert-dataset`, `parse-log`.
+
+use parksense_core::psml::{Dtype, Psml, PsmlError};
+use std::process::ExitCode;
+
+/// Human-readable summary of a PSML file, or the reason it was rejected.
+fn describe(buf: &[u8]) -> Result<String, PsmlError> {
+    let f = Psml::parse(buf)?;
+    let mut out = format!(
+        "PSML v1: {} tensors, {} test vectors\n",
+        f.n_tensors(),
+        f.n_vectors()
     );
-    // Planned subcommands: convert-dataset, verify-model, parse-log.
+    let mut weight_bytes = 0usize;
+    for t in (0..f.n_tensors()).filter_map(|i| f.tensor(i)) {
+        let (dtype, size) = match t.dtype {
+            Dtype::Int8 => ("int8", 1),
+            Dtype::Int32 => ("int32", 4),
+        };
+        let dims: Vec<String> = t.dims[..usize::from(t.ndim)]
+            .iter()
+            .map(u32::to_string)
+            .collect();
+        weight_bytes += t.len() * size;
+        out += &format!(
+            "  {:<16} {dtype} [{}]  scale {}  zero_point {}  {} values\n",
+            t.name,
+            dims.join(", "),
+            t.scale,
+            t.zero_point,
+            t.len()
+        );
+    }
+    for (i, v) in f.vectors().enumerate() {
+        out += &format!(
+            "  vector {i}: {} inputs -> {} outputs\n",
+            v.input_len(),
+            v.output_len()
+        );
+    }
+    out += &format!(
+        "weights: {weight_bytes} bytes; file: {} bytes ({:.2} KB)",
+        buf.len(),
+        buf.len() as f64 / 1024.0
+    );
+    Ok(out)
+}
+
+/// Run with the arguments after the program name; returns the text to print and the exit code.
+fn run(args: &[String]) -> (String, u8) {
+    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>";
+    match args {
+        [cmd, path] if cmd == "verify-model" => match std::fs::read(path) {
+            Err(e) => (format!("cannot read {path}: {e}"), 1),
+            Ok(buf) => match describe(&buf) {
+                Ok(text) => (text, 0),
+                Err(e) => (format!("{path}: not a valid PSML file: {e:?}"), 1),
+            },
+        },
+        _ => (USAGE.to_string(), 2),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (text, code) = run(&args);
+    if code == 0 {
+        println!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
+    ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOLDEN: &[u8] = include_bytes!("../../firmware/core/testdata/psml_golden.bin");
+
+    #[test]
+    fn describes_the_golden_file() {
+        let text = describe(GOLDEN).unwrap();
+        assert!(
+            text.contains("PSML v1: 3 tensors, 2 test vectors"),
+            "{text}"
+        );
+        assert!(text.contains("conv1.w"), "{text}");
+        assert!(text.contains("int8 [2, 3]"), "{text}");
+        assert!(text.contains("int32 [2]"), "{text}");
+        assert!(text.contains("int8 [1, 1, 1, 3]"), "{text}");
+        // 6 + 8 + 3 = 17 bytes of weights; the file itself is 276 bytes
+        assert!(text.contains("weights: 17 bytes"), "{text}");
+        assert!(text.contains("file: 276 bytes (0.27 KB)"), "{text}");
+    }
+
+    #[test]
+    fn reports_a_damaged_file() {
+        let mut bad = GOLDEN.to_vec();
+        bad[100] ^= 1;
+        assert_eq!(describe(&bad), Err(PsmlError::BadCrc));
+    }
+
+    #[test]
+    fn usage_without_a_subcommand_is_an_error() {
+        let (text, code) = run(&[]);
+        assert_eq!(code, 2);
+        assert!(text.contains("usage"), "{text}");
+        let (_, code) = run(&["unknown".to_string()]);
+        assert_eq!(code, 2);
+        let (_, code) = run(&["verify-model".to_string()]);
+        assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn verify_model_reads_a_file_and_fails_on_a_missing_one() {
+        let dir = std::env::temp_dir().join(format!("psml-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.psml");
+        std::fs::write(&good, GOLDEN).unwrap();
+        let (text, code) = run(&["verify-model".into(), good.display().to_string()]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("3 tensors"));
+
+        let mut damaged = GOLDEN.to_vec();
+        damaged[100] ^= 1;
+        let bad = dir.join("bad.psml");
+        std::fs::write(&bad, damaged).unwrap();
+        let (text, code) = run(&["verify-model".into(), bad.display().to_string()]);
+        assert_eq!(code, 1);
+        assert!(text.contains("BadCrc"), "{text}");
+
+        let (text, code) = run(&[
+            "verify-model".into(),
+            dir.join("nope.psml").display().to_string(),
+        ]);
+        assert_eq!(code, 1);
+        assert!(text.contains("cannot read"), "{text}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
