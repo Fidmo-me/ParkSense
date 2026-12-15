@@ -93,6 +93,11 @@ pub struct ModemSwitch {
 
 /// Decision 24: while the charger is connected the modem stays unpowered, whatever is asked.
 /// Nobody wears the belt on charge; the price is that no emergency call is possible then.
+///
+/// `charger_connected` must cover BOTH chargers: the TP4056 input (`USB_DET`) and the XIAO's
+/// own USB port (`XIAO_USB_DET`), each through its own `Debounce`, OR-ed together
+/// (`docs/hardware/power.md`). Before switching the modem off, put the UART pins to the modem
+/// into input mode so they do not back-power it.
 pub const fn modem_switch(charger_connected: bool, modem_requested: bool) -> ModemSwitch {
     ModemSwitch {
         on: modem_requested && !charger_connected,
