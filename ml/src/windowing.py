@@ -130,7 +130,11 @@ class WindowSet:
       datasets are combined, make the ids unique across datasets (e.g. ``"sisfall:SA01"``);
     * ``starts``: ``(n,)`` int64, start sample within the window's own recording;
     * ``channels``: names of the last axis of ``windows`` (e.g.
-      ``preprocess.DatasetConfig.channel_names``), or ``()`` if unknown.
+      ``preprocess.DatasetConfig.channel_names``), or ``()`` if unknown;
+    * ``recording_ids``: optional ``(n,)`` object array naming the recording each window was
+      cut from (e.g. the trial file name). Needed for event-level metrics in ``evaluate.py``
+      (windows of one recording, ordered by ``starts``, form a time series). ``None`` if
+      unknown.
     """
 
     windows: NDArray
@@ -138,6 +142,7 @@ class WindowSet:
     subject_ids: NDArray[np.object_]
     starts: NDArray[np.int64]
     channels: tuple[str, ...] = ()
+    recording_ids: NDArray[np.object_] | None = None
 
     def __post_init__(self) -> None:
         self.windows = np.asarray(self.windows)
@@ -152,6 +157,10 @@ class WindowSet:
             raise ValueError("labels, subject_ids and starts must be 1-D with one entry per window")
         if self.channels and len(self.channels) != self.windows.shape[2]:
             raise ValueError(f"{len(self.channels)} channel names for {self.windows.shape[2]}")
+        if self.recording_ids is not None:
+            self.recording_ids = np.asarray(self.recording_ids, dtype=object)
+            if self.recording_ids.shape != (n,):
+                raise ValueError("recording_ids must be 1-D with one entry per window")
 
     def __len__(self) -> int:
         return self.windows.shape[0]
@@ -171,22 +180,33 @@ class WindowSet:
                 raise ValueError(f"window shape {s.windows.shape[1:]} differs from {shape}")
             if s.channels != channels:
                 raise ValueError(f"channels {s.channels} differ from {channels}")
+        with_ids = [s.recording_ids is not None for s in sets]
+        if any(with_ids) and not all(with_ids):
+            raise ValueError("some sets have recording ids and some do not")
         return cls(
             windows=np.concatenate([s.windows for s in sets], axis=0, dtype=dtype),
             labels=np.concatenate([s.labels for s in sets]),
             subject_ids=np.concatenate([s.subject_ids for s in sets]),
             starts=np.concatenate([s.starts for s in sets]),
             channels=channels,
+            recording_ids=(
+                np.concatenate([s.recording_ids for s in sets]) if all(with_ids) else None
+            ),
         )
 
 
 def save_windowset(ws: WindowSet, path: str | Path) -> None:
     """Save ``ws`` to an ``.npz`` file that loads without pickle.
 
-    Subject ids are stored as strings, so integer ids come back as strings (``7`` -> ``"7"``).
+    Subject and recording ids are stored as strings, so integer ids come back as strings
+    (``7`` -> ``"7"``).
     """
+    extra = {}
+    if ws.recording_ids is not None:
+        extra["recording_ids"] = np.array([str(r) for r in ws.recording_ids.tolist()], np.str_)
     np.savez(
         path,
+        **extra,
         windows=ws.windows,
         labels=ws.labels,
         subject_ids=np.array([str(s) for s in ws.subject_ids.tolist()], dtype=np.str_),
@@ -204,6 +224,11 @@ def load_windowset(path: str | Path) -> WindowSet:
             subject_ids=np.array(z["subject_ids"].tolist(), dtype=object),
             starts=z["starts"],
             channels=tuple(z["channels"].tolist()),
+            recording_ids=(
+                np.array(z["recording_ids"].tolist(), dtype=object)
+                if "recording_ids" in z.files
+                else None
+            ),
         )
 
 
@@ -217,6 +242,7 @@ def windows_from_recording(
     min_overlap: float = 0.5,
     background: int = 0,
     channels: Sequence[str] = (),
+    recording_id: Hashable | None = None,
 ) -> WindowSet:
     """Cut one recording ``(n_samples, n_channels)`` into labelled windows of ``subject_id``.
 
@@ -238,4 +264,7 @@ def windows_from_recording(
         subject_ids=np.full(starts.size, subject_id, dtype=object),
         starts=starts,
         channels=tuple(channels),
+        recording_ids=(
+            None if recording_id is None else np.full(starts.size, recording_id, dtype=object)
+        ),
     )

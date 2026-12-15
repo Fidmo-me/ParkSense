@@ -38,7 +38,16 @@ import numpy as np
 if __package__ in (None, ""):  # run as a script: make sibling modules importable
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from loso import Confusion, binarize, confusion_counts, false_alarms_per_hour, loso_splits, pooled
+from loso import (
+    Confusion,
+    EventCounts,
+    binarize,
+    confusion_counts,
+    event_counts,
+    false_alarms_per_hour,
+    loso_splits,
+    pooled,
+)
 from windowing import WindowSet, load_windowset
 
 
@@ -52,6 +61,7 @@ class FoldResult:
     confusion: Confusion
     n_train: int
     n_test: int
+    events: EventCounts | None = None  # None when the WindowSet has no recording ids
 
 
 @dataclass(frozen=True)
@@ -62,6 +72,8 @@ class Summary:
     std_sensitivity: float
     n_subjects: int
     n_subjects_with_events: int
+    events: EventCounts | None = None
+    false_alarm_events_per_hour: float = math.nan
 
 
 def _check_predictions(pred: object, n: int) -> np.ndarray:
@@ -76,6 +88,21 @@ def _check_predictions(pred: object, n: int) -> np.ndarray:
     return arr.astype(np.int64)
 
 
+def _fold_events(
+    ws: WindowSet, test_idx: np.ndarray, truth: np.ndarray, pred: np.ndarray
+) -> EventCounts | None:
+    """Sum of ``event_counts`` over the recordings of the held-out subject, each in time order."""
+    if ws.recording_ids is None:
+        return None
+    recs = ws.recording_ids[test_idx]
+    total = EventCounts()
+    for rec in dict.fromkeys(recs.tolist()):
+        mine = np.flatnonzero(recs == rec)
+        order = mine[np.argsort(ws.starts[test_idx][mine], kind="stable")]
+        total = total + event_counts(truth[test_idx][order], pred[order])
+    return total
+
+
 def evaluate_loso(
     ws: WindowSet,
     make_model: Callable[[], object],
@@ -87,13 +114,16 @@ def evaluate_loso(
     for held_out, train_idx, test_idx in loso_splits(ws.subject_ids):
         model = make_model()
         model.fit(ws.windows[train_idx], ws.labels[train_idx].copy())  # fancy index = copy
-        pred = _check_predictions(model.predict(ws.windows[test_idx]), test_idx.size)
+        pred = binarize(
+            _check_predictions(model.predict(ws.windows[test_idx]), test_idx.size), positive
+        )
         results.append(
             FoldResult(
                 held_out=held_out,
-                confusion=confusion_counts(truth[test_idx], binarize(pred, positive)),
+                confusion=confusion_counts(truth[test_idx], pred),
                 n_train=int(train_idx.size),
                 n_test=int(test_idx.size),
+                events=_fold_events(ws, test_idx, truth, pred),
             )
         )
     return results
@@ -102,11 +132,18 @@ def evaluate_loso(
 def summarize(results: Sequence[FoldResult], step_s: float) -> Summary:
     """Pooled counts plus the per-subject sensitivity mean and spread.
 
-    Subjects without events have no sensitivity and are left out of the mean/std.
+    Subjects without events have no sensitivity and are left out of the mean/std. Event counts
+    (when every fold has them) are pooled too; false alarm events per hour use the same time
+    base as ``fp_per_hour``: the time covered by negative windows.
     """
     total = pooled([r.confusion for r in results])
     sens = [r.confusion.sensitivity for r in results]
     sens = [s for s in sens if not math.isnan(s)]
+    events = None
+    if results and all(r.events is not None for r in results):
+        events = EventCounts()
+        for r in results:
+            events = events + r.events
     return Summary(
         pooled=total,
         fp_per_hour=false_alarms_per_hour(total.fp, total.n_negative, step_s),
@@ -114,6 +151,12 @@ def summarize(results: Sequence[FoldResult], step_s: float) -> Summary:
         std_sensitivity=float(np.std(sens)) if sens else math.nan,
         n_subjects=len(results),
         n_subjects_with_events=len(sens),
+        events=events,
+        false_alarm_events_per_hour=(
+            false_alarms_per_hour(events.n_false_alarms, total.n_negative, step_s)
+            if events is not None
+            else math.nan
+        ),
     )
 
 
@@ -156,7 +199,8 @@ def threshold_baseline_model(rate_hz: float = 100.0) -> ThresholdBaselineModel:
 FOLD_CSV_COLUMNS = (
     "date", "commit", "model", "window_s", "step_s", "held_out_subject", "n_fall_events",
     "n_adl_hours", "tp", "fn", "fp", "tn", "sensitivity", "fp_per_hour", "model_size_kb",
-    "quantized",
+    "quantized", "detected_fall_events", "false_alarm_events", "event_sensitivity",
+    "false_alarm_events_per_hour",
 )  # fmt: skip
 
 
@@ -179,8 +223,9 @@ def write_folds_csv(
     """One row per fold in the column order of ``FOLD_CSV_COLUMNS``.
 
     Undefined values (sensitivity without events, rate without negative data) are left empty.
-    ``n_fall_events`` is left empty: counting events needs recording ids, which ``WindowSet``
-    does not carry yet. ``n_adl_hours`` is the time covered by negative windows.
+    The event columns (``n_fall_events`` and the last four) need recording ids in the
+    ``WindowSet`` and are empty without them. ``n_adl_hours`` is the time covered by negative
+    windows; both per-hour rates use it.
     """
     with Path(path).open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
@@ -188,11 +233,22 @@ def write_folds_csv(
         for r in results:
             c = r.confusion
             hours = c.n_negative * step_s / 3600.0
+            e = r.events
+            if e is None:
+                ev = ["", "", "", "", ""]
+            else:
+                ev = [
+                    e.n_events,
+                    e.n_detected,
+                    e.n_false_alarms,
+                    _num(e.sensitivity),
+                    _num(false_alarms_per_hour(e.n_false_alarms, c.n_negative, step_s)),
+                ]
             w.writerow([
-                date, commit, model, window_s, step_s, r.held_out, "", repr(hours),
+                date, commit, model, window_s, step_s, r.held_out, ev[0], repr(hours),
                 c.tp, c.fn, c.fp, c.tn, _num(c.sensitivity),
                 _num(false_alarms_per_hour(c.fp, c.n_negative, step_s)), model_size_kb,
-                quantized,
+                quantized, *ev[1:],
             ])  # fmt: skip
 
 
@@ -245,6 +301,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"pooled sensitivity: {s.pooled.sensitivity:.3f}  specificity: "
           f"{s.pooled.specificity:.3f}  false alarms per hour: {s.fp_per_hour:.2f}")  # fmt: skip
     print(f"per-subject sensitivity: mean {s.mean_sensitivity:.3f}, std {s.std_sensitivity:.3f}")
+    if s.events is not None:
+        print(f"fall events: {s.events.n_events}, detected: {s.events.n_detected} "
+              f"(event sensitivity {s.events.sensitivity:.3f}); false alarm events: "
+              f"{s.events.n_false_alarms} ({s.false_alarm_events_per_hour:.2f} per hour)")  # fmt: skip
     print(f"per-fold rows written to {args.out}")
     return 0
 

@@ -69,6 +69,7 @@ def test_fall_trial_is_labelled_fall_in_every_window(tmp_path):
     assert len(ws) == 5
     assert ws.labels.tolist() == [1] * 5
     assert ws.subject_ids.tolist() == ["SA01"] * 5
+    assert ws.recording_ids.tolist() == ["SA01/F05_SA01_R02"] * 5  # folder/file: unique
     assert ws.channels == PROJECT_CHANNELS
     assert ws.windows.shape == (5, 200, 6)
     # standing still: az about +1 g after resampling (edges of the resampler aside)
@@ -132,3 +133,27 @@ def test_cli_writes_a_loadable_windowset(tmp_path, capsys):
     assert len(ws) == 10 and ws.channels == PROJECT_CHANNELS
     printed = capsys.readouterr().out
     assert "trials: 2" in printed and "windows: 10" in printed
+
+
+def test_subject_comes_from_the_folder_when_the_file_name_disagrees(tmp_path):
+    # Real case in SisFall v1.0: SA15/ holds D17_SE15_R01..R05, which are not SE15's files
+    # (SE15/ has its own, with different content) and SA15/ has no D17_SA15 files.
+    path = write_trial(tmp_path / "SA15", "D17_SE15_R01.txt", standing(600))
+    ws = trial_windows(path, window_s=2.0, step_s=0.5)
+    assert set(ws.subject_ids.tolist()) == {"SA15"}
+    assert set(ws.recording_ids.tolist()) == {"SA15/D17_SE15_R01"}
+
+
+def test_subject_falls_back_to_the_file_name_outside_subject_folders(tmp_path):
+    path = write_trial(tmp_path / "loose", "D01_SA03_R01.txt", standing(600))
+    assert set(trial_windows(path, window_s=2.0, step_s=0.5).subject_ids.tolist()) == {"SA03"}
+
+
+def test_build_reports_files_whose_name_disagrees_with_the_folder(tmp_path):
+    root = tmp_path / "SisFall_dataset"
+    write_trial(root / "SA15", "D17_SE15_R01.txt", standing(600))
+    write_trial(root / "SE15", "D17_SE15_R01.txt", standing(600))
+    ws, report = build_sisfall_windows(root, window_s=2.0, step_s=0.5)
+    assert report.name_mismatches == ("SA15/D17_SE15_R01.txt",)
+    assert len(set(ws.recording_ids.tolist())) == 2  # the two recordings stay apart
+    assert sorted(set(ws.subject_ids.tolist())) == ["SA15", "SE15"]

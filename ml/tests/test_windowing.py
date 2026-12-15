@@ -174,3 +174,56 @@ def test_windowset_concat_rejects_mismatched_sets():
         WindowSet.concat([a, six])
     with pytest.raises(ValueError):
         WindowSet.concat([])
+
+
+# ---- recording ids (added 2026-12-15) ----------------------------------------------------------
+
+
+def test_windows_from_recording_can_tag_every_window_with_its_recording():
+    from windowing import WindowSet  # noqa: F401  (WindowSet is the return type)
+
+    ws = windows_from_recording(
+        np.zeros((40, 1)), np.zeros(40, dtype=int), "SA01", 10, 1, 0.5, recording_id="F01_SA01_R01"
+    )
+    assert ws.recording_ids.tolist() == ["F01_SA01_R01"] * len(ws)
+
+
+def test_recording_ids_are_optional():
+    ws = windows_from_recording(np.zeros((40, 1)), np.zeros(40, dtype=int), "SA01", 10, 1, 0.5)
+    assert ws.recording_ids is None
+
+
+def test_recording_ids_must_match_the_number_of_windows():
+    from windowing import WindowSet
+
+    with pytest.raises(ValueError, match="recording_ids"):
+        WindowSet(np.zeros((2, 3, 1)), [0, 0], ["a", "a"], [0, 1], recording_ids=["r1"])
+
+
+def test_concat_keeps_recording_ids_and_refuses_a_mix():
+    from windowing import WindowSet
+
+    def one(rec):
+        return windows_from_recording(
+            np.zeros((20, 1)), np.zeros(20, dtype=int), "S", 10, 1, 1, recording_id=rec
+        )
+
+    joined = WindowSet.concat([one("r1"), one("r2")])
+    assert joined.recording_ids.tolist() == ["r1", "r1", "r2", "r2"]  # 2 windows each
+    no_ids = windows_from_recording(np.zeros((20, 1)), np.zeros(20, dtype=int), "S", 10, 1, 1)
+    assert WindowSet.concat([no_ids, no_ids]).recording_ids is None
+    with pytest.raises(ValueError, match="recording ids"):
+        WindowSet.concat([one("r1"), no_ids])
+
+
+def test_recording_ids_survive_save_and_load(tmp_path):
+    from windowing import load_windowset, save_windowset
+
+    ws = windows_from_recording(
+        np.zeros((20, 1)), np.zeros(20, dtype=int), "S", 10, 1, 1, recording_id="D01_SA01_R01"
+    )
+    save_windowset(ws, tmp_path / "a.npz")
+    assert load_windowset(tmp_path / "a.npz").recording_ids.tolist() == ws.recording_ids.tolist()
+    plain = windows_from_recording(np.zeros((20, 1)), np.zeros(20, dtype=int), "S", 10, 1, 1)
+    save_windowset(plain, tmp_path / "b.npz")
+    assert load_windowset(tmp_path / "b.npz").recording_ids is None

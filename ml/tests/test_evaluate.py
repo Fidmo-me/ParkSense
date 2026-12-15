@@ -382,3 +382,89 @@ def test_threshold_adapter_decides_each_window_separately(monkeypatch):
         Confusion(tp=1, tn=4),
         Confusion(tn=3),
     ]
+
+
+# ---- event metrics (added 2026-12-15) ----------------------------------------------------------
+
+
+def with_recordings(ws: WindowSet, recording_ids) -> WindowSet:
+    return WindowSet(
+        ws.windows,
+        ws.labels,
+        ws.subject_ids,
+        ws.starts,
+        ws.channels,
+        recording_ids=np.array(recording_ids, dtype=object),
+    )
+
+
+def test_event_counts_per_fold_need_recording_ids():
+    plain = evaluate_loso(make_set(DATA), Oracle)
+    assert all(r.events is None for r in plain)
+    # one recording per subject (DATA: s1 0011, s2 01000, s3 000)
+    rec = with_recordings(make_set(DATA), ["a"] * 4 + ["b"] * 5 + ["c"] * 3)
+    results = evaluate_loso(rec, Oracle)
+    assert [(r.events.n_events, r.events.n_detected, r.events.n_false_alarms) for r in results] == [
+        (1, 1, 0),
+        (1, 1, 0),
+        (0, 0, 0),
+    ]
+
+
+def test_events_are_counted_in_time_order_within_each_recording():
+    # Subject s1 has two recordings stored interleaved and out of order.
+    labels = [0, 1, 0, 1]
+    windows = np.stack([np.full((4, 2), lab, dtype=np.float32) for lab in labels])
+    ws = WindowSet(
+        np.concatenate([windows, np.zeros((1, 4, 2), dtype=np.float32)]),
+        labels + [0],
+        np.array(["s1"] * 4 + ["s2"], dtype=object),
+        np.array([2, 2, 0, 0, 0]),  # starts: r1 has windows at 0 and 2, r2 too
+        recording_ids=np.array(["r1", "r2", "r1", "r2", "x"], dtype=object),
+    )
+    results = evaluate_loso(ws, AlwaysOne)
+    # r1 (starts 0, 2): truth 0,0 -> one false alarm run; r2: truth 1,1 -> one event, caught.
+    ev = results[0].events
+    assert (ev.n_events, ev.n_detected, ev.n_false_alarms) == (1, 1, 1)
+
+
+def test_summary_has_event_sensitivity_and_false_alarm_events_per_hour():
+    rec = with_recordings(make_set(DATA), ["a"] * 4 + ["b"] * 5 + ["c"] * 3)
+    s = summarize(evaluate_loso(rec, AlwaysOne), step_s=0.5)
+    # AlwaysOne: every recording is one alarm run. a, b contain events (caught), c is a false
+    # alarm run. Negative windows: 9 -> 4.5 s -> 1 false alarm event per 4.5 s = 800 per hour.
+    assert s.events.n_events == 2 and s.events.n_detected == 2 and s.events.n_false_alarms == 1
+    assert s.events.sensitivity == 1.0
+    assert s.false_alarm_events_per_hour == pytest.approx(800.0)
+    assert summarize(evaluate_loso(make_set(DATA), AlwaysOne), step_s=0.5).events is None
+
+
+def test_fold_csv_fills_event_columns_when_recordings_are_known(tmp_path):
+    rec = with_recordings(make_set(DATA), ["a"] * 4 + ["b"] * 5 + ["c"] * 3)
+    path = tmp_path / "f.csv"
+    write_folds_csv(
+        evaluate_loso(rec, AlwaysOne), path, model="m", window_s=2, step_s=0.5, commit="c", date="d"
+    )
+    with path.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert tuple(rows[0].keys()) == FOLD_CSV_COLUMNS
+    assert [r["n_fall_events"] for r in rows] == ["1", "1", "0"]
+    assert [r["detected_fall_events"] for r in rows] == ["1", "1", "0"]
+    assert [r["false_alarm_events"] for r in rows] == ["0", "0", "1"]
+    assert rows[2]["event_sensitivity"] == ""  # no events for s3
+    assert float(rows[2]["false_alarm_events_per_hour"]) == pytest.approx(1 / (3 * 0.5 / 3600))
+
+
+def test_shuffled_windows_are_put_back_in_time_order_before_counting_events():
+    # One recording stored out of order: starts 0, 2, 1 with labels 1, 1, 0.
+    # In time order the labels are 1, 0, 1: two separate events, not one.
+    labels = [1, 1, 0, 0]
+    ws = WindowSet(
+        np.zeros((4, 4, 2), dtype=np.float32),
+        labels,
+        np.array(["s1", "s1", "s1", "s2"], dtype=object),
+        np.array([0, 2, 1, 0]),
+        recording_ids=np.array(["r1", "r1", "r1", "x"], dtype=object),
+    )
+    ev = evaluate_loso(ws, AlwaysOne)[0].events
+    assert (ev.n_events, ev.n_detected, ev.n_false_alarms) == (2, 2, 0)

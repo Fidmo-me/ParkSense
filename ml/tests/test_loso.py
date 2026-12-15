@@ -157,3 +157,52 @@ def test_per_subject_confusions_merge_spellings_of_one_subject():
     per = per_subject_confusions(["SA01", "sa01", "SA02"], [1, 0, 0], [1, 1, 0])
     assert list(per) == ["SA01", "SA02"]
     assert per["SA01"] == Confusion(tp=1, fp=1)
+
+
+# ---- event counting (added 2026-12-15) ---------------------------------------------------------
+
+
+def test_event_counts_hand_computed():
+    from loso import EventCounts, event_counts
+
+    #            event A (caught)   event B (missed)    false alarm run
+    y_true = [0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]
+    y_pred = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0]
+    assert event_counts(y_true, y_pred) == EventCounts(n_events=2, n_detected=1, n_false_alarms=1)
+
+
+def test_one_alarm_touching_two_events_detects_both_and_is_not_false():
+    from loso import EventCounts, event_counts
+
+    y_true = [1, 1, 0, 1, 1]
+    y_pred = [0, 1, 1, 1, 0]
+    assert event_counts(y_true, y_pred) == EventCounts(n_events=2, n_detected=2, n_false_alarms=0)
+
+
+def test_alarm_runs_merge_across_short_gaps_like_count_alarm_events():
+    from loso import event_counts
+
+    y_true = [0] * 10
+    y_pred = [1, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+    assert event_counts(y_true, y_pred, min_gap=1).n_false_alarms == 3
+    assert event_counts(y_true, y_pred, min_gap=2).n_false_alarms == 2
+    assert count_alarm_events(y_pred, min_gap=2) == 2
+
+
+def test_event_counts_empty_and_validation():
+    from loso import EventCounts, event_counts
+
+    assert event_counts([], []) == EventCounts(0, 0, 0)
+    assert event_counts([1, 1], [0, 0]) == EventCounts(1, 0, 0)
+    with pytest.raises(ValueError):
+        event_counts([0, 1], [0])
+    with pytest.raises(ValueError):
+        event_counts([0, 1], [0, 1], min_gap=0)
+
+
+def test_event_counts_add_up():
+    from loso import EventCounts
+
+    assert EventCounts(2, 1, 3) + EventCounts(1, 1, 0) == EventCounts(3, 2, 3)
+    assert math.isnan(EventCounts(0, 0, 0).sensitivity)
+    assert EventCounts(4, 3, 0).sensitivity == 0.75

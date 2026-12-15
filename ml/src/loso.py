@@ -218,3 +218,60 @@ def pooled(confusions: Collection[Confusion]) -> Confusion:
     for c in confusions:
         total = total + c
     return total
+
+
+@dataclass(frozen=True)
+class EventCounts:
+    """Event-level counts for one time-ordered sequence of windows (or a sum of them).
+
+    * ``n_events``: runs of consecutive positive TRUE windows;
+    * ``n_detected``: events with at least one positive predicted window inside them;
+    * ``n_false_alarms``: alarm runs (positive predictions merged like ``count_alarm_events``)
+      that contain no true positive window.
+    """
+
+    n_events: int = 0
+    n_detected: int = 0
+    n_false_alarms: int = 0
+
+    @property
+    def sensitivity(self) -> float:
+        """n_detected / n_events; NaN if there are no events."""
+        return self.n_detected / self.n_events if self.n_events else math.nan
+
+    def __add__(self, other: EventCounts) -> EventCounts:
+        return EventCounts(
+            self.n_events + other.n_events,
+            self.n_detected + other.n_detected,
+            self.n_false_alarms + other.n_false_alarms,
+        )
+
+
+def _runs(mask: NDArray[np.bool_], min_gap: int) -> list[tuple[int, int]]:
+    """``[start, stop)`` index ranges of positives, merged across gaps shorter than min_gap."""
+    pos = np.flatnonzero(mask)
+    if pos.size == 0:
+        return []
+    breaks = np.flatnonzero(np.diff(pos) - 1 >= min_gap)
+    starts = np.concatenate(([pos[0]], pos[breaks + 1]))
+    stops = np.concatenate((pos[breaks], [pos[-1]])) + 1
+    return list(zip(starts.tolist(), stops.tolist(), strict=True))
+
+
+def event_counts(y_true: ArrayLike, y_pred: ArrayLike, min_gap: int = 1) -> EventCounts:
+    """Count events and alarm events in ONE recording, windows in time order.
+
+    True events are runs of consecutive positive windows. Predicted alarms are merged into
+    runs exactly as in ``count_alarm_events`` (``min_gap`` negatives end a run). An event is
+    detected if any positive prediction falls inside it; an alarm run is false if it covers no
+    true positive window. With whole-trial labels (decision 18) every fall trial is one event.
+    """
+    if min_gap < 1:
+        raise ValueError("min_gap must be >= 1")
+    t, p = _as_binary(y_true, "y_true"), _as_binary(y_pred, "y_pred")
+    if t.shape != p.shape:
+        raise ValueError("y_true and y_pred must have the same length")
+    events = _runs(t, 1)
+    detected = sum(bool(p[a:b].any()) for a, b in events)
+    false_alarms = sum(not t[a:b].any() for a, b in _runs(p, min_gap))
+    return EventCounts(len(events), int(detected), int(false_alarms))

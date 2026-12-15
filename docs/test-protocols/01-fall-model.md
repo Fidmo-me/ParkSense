@@ -35,10 +35,22 @@
 Файл `tests/model/fall_loso.csv`:
 
 ```
-date,commit,model,window_s,step_s,held_out_subject,n_fall_events,n_adl_hours,tp,fn,fp,tn,sensitivity,fp_per_hour,model_size_kb,quantized
+date,commit,model,window_s,step_s,held_out_subject,n_fall_events,n_adl_hours,tp,fn,fp,tn,sensitivity,fp_per_hour,model_size_kb,quantized,detected_fall_events,false_alarm_events,event_sensitivity,false_alarm_events_per_hour
 ```
 
-Строка на фолд на модель. Строка `model=threshold` для эталона.
+Строка на фолд на модель. Строка `model=threshold` для эталона. Файл пишет `ml/src/evaluate.py`
+(обёртка для порога: `evaluate:threshold_baseline_model`).
+
+Две группы метрик (добавлено 15.12.2026):
+- **оконные** (`tp, fn, fp, tn, sensitivity, fp_per_hour`): каждое окно считается отдельно;
+- **событийные** (`n_fall_events, detected_fall_events, false_alarm_events, event_sensitivity,
+  false_alarm_events_per_hour`): падение поймано, если хотя бы одно окно его записи дало
+  тревогу; подряд идущие тревожные окна считаются одной тревогой.
+
+При разметке «весь файл падения = падение» (решение №18) главные для критерия — **событийные**:
+окна, где человек уже лежит после падения, помечены как падение, и оконная чувствительность
+занижает результат детектора, который честно срабатывает один раз на удар. Какие метрики идут
+в критерий, команда фиксирует до запуска.
 
 ## Критерии прохождения (как в плане)
 
