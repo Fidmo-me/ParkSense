@@ -529,3 +529,14 @@ def test_summary_uses_the_median_delay_not_the_mean():
     results = evaluate_loso(ws, Preset)
     assert results[0].detection_delays == (0, 0, 3)
     assert summarize(results, step_s=0.5).detection_delay_steps_median == 0.0  # mean would be 1
+
+
+def test_protocol_01_documents_the_same_columns_as_the_harness():
+    from pathlib import Path
+
+    doc = Path(__file__).resolve().parents[2] / "docs" / "test-protocols" / "01-fall-model.md"
+    headers = [
+        ln.strip() for ln in doc.read_text(encoding="utf-8").splitlines()
+        if ln.startswith("date,commit,model,")
+    ]  # fmt: skip
+    assert headers == [",".join(FOLD_CSV_COLUMNS)], "update the CSV header in protocol 01"

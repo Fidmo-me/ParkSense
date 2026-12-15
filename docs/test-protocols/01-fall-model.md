@@ -35,7 +35,7 @@
 Файл `tests/model/fall_loso.csv`:
 
 ```
-date,commit,model,window_s,step_s,held_out_subject,n_fall_events,n_adl_hours,tp,fn,fp,tn,sensitivity,fp_per_hour,model_size_kb,quantized,detected_fall_events,false_alarm_events,event_sensitivity,false_alarm_events_per_hour
+date,commit,model,window_s,step_s,held_out_subject,n_fall_events,n_adl_hours,tp,fn,fp,tn,sensitivity,fp_per_hour,model_size_kb,quantized,detected_fall_events,false_alarm_events,event_sensitivity,false_alarm_events_per_hour,detection_delay_s_median
 ```
 
 Строка на фолд на модель. Строка `model=threshold` для эталона. Файл пишет `ml/src/evaluate.py`
@@ -51,6 +51,12 @@ date,commit,model,window_s,step_s,held_out_subject,n_fall_events,n_adl_hours,tp,
 окна, где человек уже лежит после падения, помечены как падение, и оконная чувствительность
 занижает результат детектора, который честно срабатывает один раз на удар. Какие метрики идут
 в критерий, команда фиксирует до запуска.
+
+**`detection_delay_s_median` в этом протоколе в отчёт не ставить.** Колонка общая с протоколом 02
+(застывание). При разметке «весь файл падения = падение» (решение №18) событие начинается с
+начала файла, то есть с ходьбы или стояния до падения, и задержка отсчитывается оттуда:
+детектор, сработавший на ударе на 8-й секунде, покажет около 8 с. Реакцию на само падение эта
+колонка не измеряет; для этого нужна разметка момента удара.
 
 ## Критерии прохождения (как в плане)
 
