@@ -58,3 +58,29 @@ def test_vectors_path_points_into_the_rust_crate():
     assert VECTORS_PATH.parts[-4:] == ("firmware", "core", "testdata", "window_vectors.txt")
     assert (VECTORS_PATH.parents[1] / "Cargo.toml").exists()
     assert isinstance(VECTORS_PATH, Path)
+
+
+# ---- PSML golden file for the Rust reader (added 2026-12-16) -----------------------------------
+
+
+def test_committed_psml_golden_matches_export_py():
+    from export import dumps
+    from parity import PSML_GOLDEN_PATH, psml_golden_model
+
+    assert PSML_GOLDEN_PATH.read_bytes() == dumps(psml_golden_model()), (
+        "firmware/core/testdata/psml_golden.bin is stale: run `python src/parity.py` in ml/"
+    )
+
+
+def test_psml_golden_model_covers_the_format():
+    from export import DTYPE_INT8, DTYPE_INT32, dumps, loads
+    from parity import psml_golden_model
+
+    m = loads(dumps(psml_golden_model()))
+    assert {t.dtype for t in m.tensors} == {DTYPE_INT8, DTYPE_INT32}
+    assert {len(t.shape) for t in m.tensors} >= {1, 2, 4}
+    assert any(t.zero_point != 0 for t in m.tensors)
+    assert any(len(v.input) % 4 for v in m.vectors), "a vector that needs padding"
+    values = [x for t in m.tensors for x in t.data]
+    assert min(values) == -(2**31) and max(values) == 2**31 - 1  # int32 extremes
+    assert -128 in values and 127 in values  # int8 extremes

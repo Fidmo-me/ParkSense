@@ -8,4 +8,5 @@ pub mod imu;
 pub mod modem;
 pub mod power;
 pub mod proto;
+pub mod psml;
 pub mod window;

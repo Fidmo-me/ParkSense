@@ -1,0 +1,2 @@
+# Golden test files must stay byte-exact (no line-ending conversion).
+firmware/core/testdata/*.bin binary

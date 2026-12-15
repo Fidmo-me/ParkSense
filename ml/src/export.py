@@ -2,7 +2,7 @@
 """Writer and reader for the PSML binary format (int8-quantized weights + test vectors).
 
 The byte-level specification is in ``ml/EXPORT_FORMAT.md``; keep both in sync. The Rust reader
-(firmware/core or tools/) will be written against that document.
+is ``firmware/core/src/psml.rs``; ``ml/src/parity.py`` writes the golden file it is tested on.
 
 Summary: little-endian, all offsets absolute from the file start, blobs 4-byte aligned,
 CRC-32 (zlib / ISO-HDLC) of everything before the last 4 bytes stored in the last 4 bytes.

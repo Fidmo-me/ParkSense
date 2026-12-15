@@ -16,6 +16,11 @@ Format (plain text, one record per line, ``#`` starts a comment line)::
     <v> ... <v>            <length> lines of <channels> values, oldest sample first
 
 Values are multiples of 1/64 so that they are exact in f32 and print the same everywhere.
+
+The same script writes ``firmware/core/testdata/psml_golden.bin``: a small PSML model file
+(``export.dumps(psml_golden_model())``, format in ``ml/EXPORT_FORMAT.md``) that the Rust reader
+``firmware/core/src/psml.rs`` must parse to exactly the values listed in ``psml_golden_model``.
+It is a format test only: the numbers are not a model.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ import numpy as np
 if __package__ in (None, ""):  # run as a script: make sibling modules importable
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from export import DTYPE_INT8, DTYPE_INT32, ModelFile, Tensor, TestVector, dumps
 from windowing import sliding_windows, window_starts
 
 VECTORS_PATH = Path(__file__).resolve().parents[2] / "firmware/core/testdata/window_vectors.txt"
@@ -44,6 +50,22 @@ CASES: tuple[tuple[int, int, int, int], ...] = (
     (20, 6, 5, 57),  # six IMU channels
 )
 SEED = 2026
+PSML_GOLDEN_PATH = VECTORS_PATH.with_name("psml_golden.bin")
+
+
+def psml_golden_model() -> ModelFile:
+    """Fixed content for the Rust reader test (the Rust test lists the same values)."""
+    return ModelFile(
+        tensors=[
+            Tensor("conv1.w", DTYPE_INT8, (2, 3), 0.0078125, 0, [-128, -1, 0, 1, 127, 5]),
+            Tensor("conv1.b", DTYPE_INT32, (2,), 0.25, 0, [-(2**31), 2**31 - 1]),
+            Tensor("fc.w", DTYPE_INT8, (1, 1, 1, 3), 0.5, -3, [7, -7, 3]),
+        ],
+        vectors=[
+            TestVector([1, 2, 3, 4, 5], [-1, -2], 0.125, -128, 0.0625, 10),
+            TestVector([0] * 8, [127], 1.0, 0, 2.0, -5),
+        ],
+    )
 
 
 @dataclass(frozen=True)
@@ -124,6 +146,8 @@ def main() -> int:
     VECTORS_PATH.parent.mkdir(parents=True, exist_ok=True)
     VECTORS_PATH.write_text(window_vectors_text(), encoding="utf-8", newline="\n")
     print(f"wrote {VECTORS_PATH}")
+    PSML_GOLDEN_PATH.write_bytes(dumps(psml_golden_model()))
+    print(f"wrote {PSML_GOLDEN_PATH}")
     return 0
 
 
