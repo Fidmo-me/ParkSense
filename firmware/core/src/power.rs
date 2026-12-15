@@ -1,0 +1,206 @@
+// AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-15); the team must review and understand it before use.
+//! Power rules of the belt module (see `docs/hardware/power.md` and decision 24 in
+//! `docs/decisions.md`): battery voltage from the resistor divider, a debounced "charger
+//! connected" input, and the interlock that keeps the modem unpowered while charging.
+
+/// Resistor divider from a voltage source to an ADC pin: `pin = source * bottom / (top + bottom)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Divider {
+    top_ohm: u32,
+    bottom_ohm: u32,
+}
+
+/// Battery divider of the belt: 220 kOhm + 220 kOhm (`docs/hardware/power.md`, R5/R6).
+pub const BELT_BATTERY_DIVIDER: Divider = Divider {
+    top_ohm: 220_000,
+    bottom_ohm: 220_000,
+};
+
+impl Divider {
+    /// `None` if either resistor is 0.
+    pub const fn new(top_ohm: u32, bottom_ohm: u32) -> Option<Self> {
+        if top_ohm == 0 || bottom_ohm == 0 {
+            return None;
+        }
+        Some(Self {
+            top_ohm,
+            bottom_ohm,
+        })
+    }
+
+    /// Source voltage in mV for a pin voltage in mV, rounded to the nearest mV.
+    pub fn source_mv(&self, pin_mv: u32) -> u32 {
+        let total = self.top_ohm as u64 + self.bottom_ohm as u64;
+        let bottom = self.bottom_ohm as u64;
+        let mv = (pin_mv as u64 * total + bottom / 2) / bottom;
+        u32::try_from(mv).unwrap_or(u32::MAX)
+    }
+}
+
+/// A boolean input that changes only after `needed` equal readings in a row.
+#[derive(Debug, Clone, Copy)]
+pub struct Debounce {
+    stable: bool,
+    candidate: bool,
+    count: u8,
+    needed: u8,
+}
+
+impl Debounce {
+    /// `needed` is clamped to at least 1.
+    pub const fn new(initial: bool, needed: u8) -> Self {
+        Self {
+            stable: initial,
+            candidate: initial,
+            count: 0,
+            needed: if needed == 0 { 1 } else { needed },
+        }
+    }
+
+    pub const fn value(&self) -> bool {
+        self.stable
+    }
+
+    /// Feed one raw reading; returns the debounced value.
+    pub fn update(&mut self, raw: bool) -> bool {
+        if raw == self.stable {
+            self.count = 0;
+            self.candidate = raw;
+            return self.stable;
+        }
+        if raw == self.candidate {
+            self.count = self.count.saturating_add(1);
+        } else {
+            self.candidate = raw;
+            self.count = 1;
+        }
+        if self.count >= self.needed {
+            self.stable = raw;
+            self.count = 0;
+        }
+        self.stable
+    }
+}
+
+/// What the firmware should do with the modem power switch (AO3401A, `MODEM_PWR` pin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModemSwitch {
+    /// Drive `MODEM_PWR` high.
+    pub on: bool,
+    /// The modem was requested but the charger is connected (decision 24).
+    pub blocked_by_charger: bool,
+}
+
+/// Decision 24: while the charger is connected the modem stays unpowered, whatever is asked.
+/// Nobody wears the belt on charge; the price is that no emergency call is possible then.
+pub const fn modem_switch(charger_connected: bool, modem_requested: bool) -> ModemSwitch {
+    ModemSwitch {
+        on: modem_requested && !charger_connected,
+        blocked_by_charger: modem_requested && charger_connected,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn divider_rejects_zero_resistors() {
+        assert!(Divider::new(0, 100).is_none());
+        assert!(Divider::new(100, 0).is_none());
+        assert!(Divider::new(100, 100).is_some());
+    }
+
+    #[test]
+    fn belt_divider_doubles_the_pin_voltage() {
+        // power.md: 4.2 V -> 2.10 V and 3.4 V -> 1.70 V at the pin
+        assert_eq!(BELT_BATTERY_DIVIDER.source_mv(2100), 4200);
+        assert_eq!(BELT_BATTERY_DIVIDER.source_mv(1700), 3400);
+        assert_eq!(BELT_BATTERY_DIVIDER.source_mv(0), 0);
+    }
+
+    #[test]
+    fn unequal_divider_and_rounding() {
+        // USB detect divider 47k / 68k: 5000 mV -> 2957 mV at the pin
+        let d = Divider::new(47_000, 68_000).unwrap();
+        assert_eq!(d.source_mv(2957), 5001); // 2957 * 115 / 68 = 5000.8 -> 5001 (nearest)
+        assert_eq!(d.source_mv(3100), 5243); // 5242.6 -> 5243
+    }
+
+    #[test]
+    fn divider_does_not_overflow_on_large_values() {
+        let d = Divider::new(4_000_000_000, 1).unwrap();
+        assert_eq!(d.source_mv(1), 4_000_000_001);
+        assert_eq!(d.source_mv(2), u32::MAX); // 8e9 saturates instead of wrapping
+    }
+
+    #[test]
+    fn debounce_needs_consecutive_equal_readings() {
+        let mut d = Debounce::new(false, 3);
+        assert!(!d.update(true));
+        assert!(!d.update(true));
+        assert!(d.update(true)); // third in a row
+        assert!(d.value());
+    }
+
+    #[test]
+    fn debounce_ignores_a_glitch() {
+        let mut d = Debounce::new(false, 3);
+        d.update(true);
+        d.update(true);
+        assert!(!d.update(false)); // glitch resets the count
+        assert!(!d.update(true));
+        assert!(!d.update(true));
+        assert!(d.update(true));
+    }
+
+    #[test]
+    fn debounce_goes_back_down_the_same_way() {
+        let mut d = Debounce::new(true, 2);
+        assert!(d.update(false));
+        assert!(!d.update(false));
+    }
+
+    #[test]
+    fn debounce_with_needed_zero_behaves_like_one() {
+        let mut d = Debounce::new(false, 0);
+        assert!(d.update(true));
+        assert!(!d.update(false));
+    }
+
+    #[test]
+    fn modem_is_on_only_when_requested_and_not_charging() {
+        assert_eq!(
+            modem_switch(false, true),
+            ModemSwitch {
+                on: true,
+                blocked_by_charger: false
+            }
+        );
+        assert_eq!(
+            modem_switch(false, false),
+            ModemSwitch {
+                on: false,
+                blocked_by_charger: false
+            }
+        );
+    }
+
+    #[test]
+    fn charger_blocks_the_modem_and_says_so() {
+        assert_eq!(
+            modem_switch(true, true),
+            ModemSwitch {
+                on: false,
+                blocked_by_charger: true
+            }
+        );
+        assert_eq!(
+            modem_switch(true, false),
+            ModemSwitch {
+                on: false,
+                blocked_by_charger: false
+            }
+        );
+    }
+}

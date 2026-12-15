@@ -5,5 +5,6 @@
 
 pub mod alarm;
 pub mod modem;
+pub mod power;
 pub mod proto;
 pub mod window;
