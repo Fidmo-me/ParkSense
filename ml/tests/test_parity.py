@@ -84,3 +84,73 @@ def test_psml_golden_model_covers_the_format():
     values = [x for t in m.tensors for x in t.data]
     assert min(values) == -(2**31) and max(values) == 2**31 - 1  # int32 extremes
     assert -128 in values and 127 in values  # int8 extremes
+
+
+def _tampered(change) -> bytes:
+    import zlib
+
+    from export import dumps
+    from parity import psml_golden_model
+
+    b = bytearray(dumps(psml_golden_model()))
+    change(b)
+    b[-4:] = (zlib.crc32(bytes(b[:-4])) & 0xFFFFFFFF).to_bytes(4, "little")
+    return bytes(b)
+
+
+def _set_f32(b: bytearray, at: int, value: float) -> None:
+    import struct
+
+    b[at : at + 4] = struct.pack("<f", value)
+
+
+_E0, _E1, _E2 = 24, 24 + 52, 24 + 104
+# The same tampering as the Rust tests in firmware/core/src/psml.rs: both readers must reject.
+TAMPERED = {
+    "magic": lambda b: b.__setitem__(0, ord("X")),
+    "version": lambda b: b.__setitem__(4, 2),
+    "flags": lambda b: b.__setitem__(6, 1),
+    "vectors_offset unaligned": lambda b: b.__setitem__(16, b[16] + 1),
+    "too many tensors": lambda b: b.__setitem__(8, 200),
+    "dtype": lambda b: b.__setitem__(_E0 + 16, 7),
+    "ndim 0": lambda b: b.__setitem__(_E0 + 17, 0),
+    "ndim 5": lambda b: b.__setitem__(_E0 + 17, 5),
+    "reserved": lambda b: b.__setitem__(_E0 + 18, 1),
+    "unused dim": lambda b: b.__setitem__(_E0 + 28, 1),
+    "zero dim": lambda b: b.__setitem__(_E0 + 20, 0),
+    "scale 0": lambda b: _set_f32(b, _E0 + 36, 0.0),
+    "scale NaN": lambda b: _set_f32(b, _E0 + 36, float("nan")),
+    "data_len": lambda b: b.__setitem__(_E0 + 48, 7),
+    "offset": lambda b: b.__setitem__(_E1 + 44, b[_E1 + 44] + 4),
+    "empty name": lambda b: b.__setitem__(slice(_E0, _E0 + 16), bytes(16)),
+    "NUL in name": lambda b: b.__setitem__(_E0 + 2, 0),
+    "non-ASCII name": lambda b: b.__setitem__(_E0, 0xC3),
+    "duplicate name": lambda b: b.__setitem__(slice(_E2, _E2 + 16), b"conv1.w".ljust(16, b"\0")),
+    "vector scale 0": lambda b: _set_f32(b, 200, 0.0),
+    "vector in_len": lambda b: b.__setitem__(200 + 16, 250),
+    "trailing vector": lambda b: b.__setitem__(12, 1),
+    "data end": lambda b: (b.__setitem__(_E2 + 32, 5), b.__setitem__(_E2 + 48, 5)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(TAMPERED))
+def test_python_reader_rejects_the_same_tampered_files_as_rust(case):
+    from export import ExportFormatError, loads
+
+    with pytest.raises(ExportFormatError):
+        loads(_tampered(TAMPERED[case]))
+
+
+def test_vectors_offset_of_the_golden_file_is_200():
+    import struct
+
+    from export import dumps
+    from parity import psml_golden_model
+
+    assert struct.unpack_from("<I", dumps(psml_golden_model()), 16)[0] == 200
+
+
+def test_tampering_helper_alone_keeps_the_file_valid():
+    from export import loads
+
+    assert len(loads(_tampered(lambda b: None)).tensors) == 3  # control for the cases above
