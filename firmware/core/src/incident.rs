@@ -9,6 +9,10 @@
 //! * A fall detected without the charger runs to the end even if the charger is plugged in during
 //!   the countdown or the sequence (decisions 26 and 28): pass [`Incident::active`] to
 //!   `power::modem_switch` as `incident_active`.
+//! * The end is the end of the call, not of the sequence: after a placed call the incident stays
+//!   open until the firmware reports [`Incident::call_ended`] (see `modem::is_call_end`), at most
+//!   [`DEFAULT_CALL_CAP_MS`] after the sequence finished (decision 29). Once closed, the button
+//!   does nothing.
 //! * "I'm OK" during the countdown cancels quietly; after the countdown it stops the sequence and
 //!   sends the all-clear SMS (decision 25, [`Event::UserCancel`]).
 //! * GNSS is switched on only after the countdown (decision 27): the sequence always starts
@@ -18,7 +22,11 @@
 //! [`Incident::tick`], modem lines through [`Incident::modem_event`].
 
 use crate::alarm::{Alarm, AlarmState};
-use crate::modem::{Action, EmergencySequence, Event, SequenceConfig, State};
+use crate::modem::{Action, Command, EmergencySequence, Event, SequenceConfig, State};
+
+/// Decision 29: the incident stays open at most 10 minutes after the sequence finished while the
+/// call may still be up, in case the modem never reports the end of the call.
+pub const DEFAULT_CALL_CAP_MS: u32 = 10 * 60 * 1_000;
 
 /// Where the incident is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,9 +35,14 @@ pub enum Phase {
     Idle,
     /// Fall detected, the countdown runs.
     Countdown,
-    /// The countdown expired (or "I'm OK" after the end reopened the sequence): the modem works.
+    /// The countdown expired (or "I'm OK" during an open call restarted the sequence): the
+    /// modem works.
     Emergency,
-    /// Cancelled in time, or the sequence finished. A new fall starts a new incident.
+    /// The sequence finished after a placed call that may still ring or be connected. Still
+    /// active until [`Incident::call_ended`] or the call cap (decision 29).
+    CallOpen,
+    /// Cancelled in time, or the sequence finished and no call is open. A new fall starts a new
+    /// incident; the button does nothing.
     Over,
 }
 
@@ -53,15 +66,20 @@ pub enum Step {
 pub struct Incident {
     countdown_ms: u32,
     seq_cfg: SequenceConfig,
+    call_cap_ms: u32,
     alarm: Alarm,
     seq: EmergencySequence,
     phase: Phase,
+    /// The firmware reported the end of the call while the sequence still ran.
+    call_over: bool,
+    /// Time spent in [`Phase::CallOpen`].
+    call_open_ms: u32,
 }
 
 impl Incident {
     /// `countdown_ms`: usually `alarm::DEFAULT_COUNTDOWN_MS`. `seq_cfg.gnss_prewarmed` is forced
-    /// to `false` (decision 27).
-    pub fn new(countdown_ms: u32, seq_cfg: SequenceConfig) -> Self {
+    /// to `false` (decision 27). `call_cap_ms`: usually [`DEFAULT_CALL_CAP_MS`].
+    pub fn new(countdown_ms: u32, seq_cfg: SequenceConfig, call_cap_ms: u32) -> Self {
         let seq_cfg = SequenceConfig {
             gnss_prewarmed: false,
             ..seq_cfg
@@ -69,9 +87,12 @@ impl Incident {
         Self {
             countdown_ms,
             seq_cfg,
+            call_cap_ms,
             alarm: Alarm::new(countdown_ms),
             seq: EmergencySequence::new(seq_cfg, None),
             phase: Phase::Idle,
+            call_over: false,
+            call_open_ms: 0,
         }
     }
 
@@ -80,10 +101,13 @@ impl Incident {
         self.phase
     }
 
-    /// The countdown or the sequence runs: pass this to `power::modem_switch` as
-    /// `incident_active` (decisions 26 and 28).
+    /// The countdown, the sequence or the call runs: pass this to `power::modem_switch` as
+    /// `incident_active` (decisions 26, 28 and 29).
     pub fn active(&self) -> bool {
-        matches!(self.phase, Phase::Countdown | Phase::Emergency)
+        matches!(
+            self.phase,
+            Phase::Countdown | Phase::Emergency | Phase::CallOpen
+        )
     }
 
     /// Countdown state (for the display and the log).
@@ -104,35 +128,57 @@ impl Incident {
         }
         self.alarm = Alarm::new(self.countdown_ms);
         self.seq = EmergencySequence::new(self.seq_cfg, None);
+        self.call_over = false;
+        self.call_open_ms = 0;
         self.alarm.start();
         self.phase = Phase::Countdown;
         Step::CountdownStarted
     }
 
-    /// Time passed. When the countdown runs out, the emergency sequence starts.
+    /// Time passed. When the countdown runs out, the emergency sequence starts; while the call
+    /// is open, the call cap runs.
     pub fn tick(&mut self, dt_ms: u32) -> Step {
-        if self.phase != Phase::Countdown {
-            return Step::None;
+        match self.phase {
+            Phase::Countdown => {
+                if self.alarm.tick(dt_ms) == AlarmState::Triggered {
+                    self.phase = Phase::Emergency;
+                    return self.forward(Event::Start);
+                }
+            }
+            Phase::CallOpen => {
+                self.call_open_ms = self.call_open_ms.saturating_add(dt_ms);
+                if self.call_open_ms >= self.call_cap_ms {
+                    self.phase = Phase::Over;
+                }
+            }
+            Phase::Idle | Phase::Emergency | Phase::Over => {}
         }
-        if self.alarm.tick(dt_ms) == AlarmState::Triggered {
-            self.phase = Phase::Emergency;
-            return self.forward(Event::Start);
+        Step::None
+    }
+
+    /// The modem reported that the voice call is over (`modem::is_call_end`). Closes an open
+    /// call; during the sequence it is remembered so the incident closes when the sequence ends.
+    pub fn call_ended(&mut self) -> Step {
+        match self.phase {
+            Phase::Emergency => self.call_over = true,
+            Phase::CallOpen => self.phase = Phase::Over,
+            Phase::Idle | Phase::Countdown | Phase::Over => {}
         }
         Step::None
     }
 
     /// The "I'm OK" button. During the countdown it cancels quietly; after it, the sequence
-    /// hangs up and sends the all-clear SMS (decision 25), also after the sequence finished.
+    /// hangs up and sends the all-clear SMS (decision 25), also while the call is open. Once the
+    /// incident is closed it does nothing.
     pub fn button(&mut self) -> Step {
         match self.phase {
-            Phase::Idle => Step::None,
+            Phase::Idle | Phase::Over => Step::None,
             Phase::Countdown => {
                 self.alarm.cancel();
                 self.phase = Phase::Over;
                 Step::CancelledInTime
             }
-            // After a cancel in time the sequence never started and ignores the press itself.
-            Phase::Emergency | Phase::Over => self.forward(Event::UserCancel),
+            Phase::Emergency | Phase::CallOpen => self.forward(Event::UserCancel),
         }
     }
 
@@ -148,11 +194,25 @@ impl Incident {
     fn forward(&mut self, event: Event) -> Step {
         match self.seq.handle(event) {
             Action::None => Step::None,
-            action @ Action::Finished(_) => {
-                self.phase = Phase::Over;
+            action @ Action::Finished(out) => {
+                // A cancel hangs up; otherwise a placed call may outlive the sequence.
+                let call_may_be_up = out.call_placed && !out.user_cancelled && !self.call_over;
+                self.phase = if call_may_be_up {
+                    self.call_open_ms = 0;
+                    Phase::CallOpen
+                } else {
+                    Phase::Over
+                };
                 Step::Modem(action)
             }
             action => {
+                if let Action::Send {
+                    cmd: Command::Dial, ..
+                } = action
+                {
+                    // a new call: an end reported for an earlier attempt no longer counts
+                    self.call_over = false;
+                }
                 self.phase = Phase::Emergency;
                 Step::Modem(action)
             }
@@ -170,7 +230,11 @@ mod tests {
     const SECOND: u32 = 1_000;
 
     fn incident() -> Incident {
-        Incident::new(DEFAULT_COUNTDOWN_MS, SequenceConfig::default())
+        Incident::new(
+            DEFAULT_COUNTDOWN_MS,
+            SequenceConfig::default(),
+            DEFAULT_CALL_CAP_MS,
+        )
     }
 
     fn send(cmd: Command, timeout_ms: u32) -> Step {
@@ -230,7 +294,7 @@ mod tests {
             gnss_prewarmed: true,
             ..SequenceConfig::default()
         };
-        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg);
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
         inc.fall_detected(false);
         inc.tick(DEFAULT_COUNTDOWN_MS);
         inc.modem_event(ok());
@@ -287,20 +351,136 @@ mod tests {
     }
 
     #[test]
-    fn the_button_after_the_end_still_hangs_up_and_reopens_the_incident() {
+    fn the_button_while_the_call_is_open_hangs_up() {
         let cfg = SequenceConfig {
             followup_max_polls: 0,
             ..SequenceConfig::default()
         };
-        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg);
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
         let out = run_to_finish(&mut inc);
         assert!(out.sms_sent && out.call_placed && !out.user_cancelled);
-        assert_eq!(inc.phase(), Phase::Over);
-        assert!(!inc.active());
-        // decision 25: the call may still ring; the press hangs up and the modem is needed again
+        // the sequence is over but the call may still ring (decision 29)
+        assert_eq!(inc.phase(), Phase::CallOpen);
+        assert!(inc.active());
+        // decision 25: the press hangs up and sends the all-clear
         assert_eq!(inc.button(), send(Command::Hangup, cfg.cmd_timeout_ms));
         assert_eq!(inc.phase(), Phase::Emergency);
         assert!(inc.active());
+        inc.modem_event(ok()); // hung up -> all-clear SMS
+        inc.modem_event(ok());
+        inc.modem_event(Event::Prompt);
+        let done = inc.modem_event(ok());
+        let Step::Modem(Action::Finished(out)) = done else {
+            panic!("expected the end of the sequence, got {done:?}");
+        };
+        assert!(out.call_placed && out.user_cancelled && out.all_clear_sms_sent);
+        // the belt hung up itself: no open call, the incident is closed
+        assert_eq!(inc.phase(), Phase::Over);
+        assert!(!inc.active());
+    }
+
+    #[test]
+    fn the_incident_stays_active_until_the_call_ends() {
+        // decisions 26, 28, 29: charger plugged in during the countdown; the sequence finishes
+        // right after ATD -> OK while the relative's phone still rings
+        let cfg = SequenceConfig {
+            followup_max_polls: 0,
+            ..SequenceConfig::default()
+        };
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
+        run_to_finish(&mut inc);
+        assert!(modem_switch(true, true, inc.active()).on);
+        // a new fall is not a new incident while the call is open
+        assert_eq!(inc.fall_detected(false), Step::None);
+        assert_eq!(inc.call_ended(), Step::None);
+        assert_eq!(inc.phase(), Phase::Over);
+        assert!(!modem_switch(true, true, inc.active()).on);
+        // once the incident is closed the button does nothing, even hours later
+        assert_eq!(inc.button(), Step::None);
+        assert_eq!(inc.phase(), Phase::Over);
+    }
+
+    #[test]
+    fn the_call_cap_closes_the_incident() {
+        let cfg = SequenceConfig {
+            followup_max_polls: 0,
+            ..SequenceConfig::default()
+        };
+        let cap = 5 * SECOND;
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, cap);
+        run_to_finish(&mut inc);
+        assert_eq!(inc.tick(cap - 1), Step::None);
+        assert_eq!(inc.phase(), Phase::CallOpen);
+        assert_eq!(inc.tick(1), Step::None);
+        assert_eq!(inc.phase(), Phase::Over);
+        assert!(!inc.active());
+        assert_eq!(inc.button(), Step::None);
+        assert_eq!(DEFAULT_CALL_CAP_MS, 600_000); // decision 29: 10 minutes
+    }
+
+    #[test]
+    fn a_call_that_ended_during_the_sequence_closes_it_at_once() {
+        let cfg = SequenceConfig {
+            followup_max_polls: 1,
+            ..SequenceConfig::default()
+        };
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
+        inc.fall_detected(false);
+        inc.tick(DEFAULT_COUNTDOWN_MS);
+        inc.modem_event(ok());
+        inc.modem_event(Event::Prompt);
+        inc.modem_event(ok()); // alarm SMS -> GNSS on
+        inc.modem_event(ok()); // -> dial
+        inc.modem_event(ok()); // call placed -> GNSS query
+        // the relative hangs up while the belt still looks for a position
+        assert_eq!(inc.call_ended(), Step::None);
+        assert_eq!(inc.phase(), Phase::Emergency);
+        inc.modem_event(Event::GnssInfo(None));
+        let done = inc.modem_event(ok()); // no fix after the only poll -> finished
+        assert!(matches!(done, Step::Modem(Action::Finished(_))));
+        assert_eq!(inc.phase(), Phase::Over);
+    }
+
+    #[test]
+    fn a_call_end_before_a_redial_does_not_close_the_new_call() {
+        let cfg = SequenceConfig {
+            followup_max_polls: 0,
+            ..SequenceConfig::default()
+        }; // 2 call attempts
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
+        inc.fall_detected(false);
+        inc.tick(DEFAULT_COUNTDOWN_MS);
+        inc.modem_event(ok());
+        inc.modem_event(Event::Prompt);
+        inc.modem_event(ok()); // alarm SMS -> dial (no GNSS: no follow-up polls)
+        // first call fails with NO CARRIER, which the firmware also reports as a call end
+        assert_eq!(inc.call_ended(), Step::None);
+        assert_eq!(
+            inc.modem_event(Event::Final(FinalResult::NoCarrier)),
+            send(Command::Hangup, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            inc.modem_event(ok()),
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+        // the redial goes through: this call may be up, the old report does not count
+        let done = inc.modem_event(ok());
+        assert!(matches!(done, Step::Modem(Action::Finished(_))));
+        assert_eq!(inc.phase(), Phase::CallOpen);
+    }
+
+    #[test]
+    fn without_a_placed_call_the_incident_closes_with_the_sequence() {
+        let cfg = SequenceConfig {
+            followup_max_polls: 0,
+            call_max_attempts: 0,
+            ..SequenceConfig::default()
+        };
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
+        let out = run_to_finish(&mut inc);
+        assert!(out.sms_sent && !out.call_placed);
+        assert_eq!(inc.phase(), Phase::Over);
+        assert!(!inc.active());
     }
 
     #[test]
@@ -325,8 +505,9 @@ mod tests {
             followup_max_polls: 0,
             ..SequenceConfig::default()
         };
-        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg);
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
         run_to_finish(&mut inc);
+        inc.call_ended();
         assert_eq!(inc.fall_detected(false), Step::CountdownStarted);
         assert_eq!(inc.phase(), Phase::Countdown);
         // a fresh sequence: it starts again with the alarm SMS
@@ -364,6 +545,7 @@ mod tests {
     #[test]
     fn nothing_happens_before_a_fall() {
         let mut inc = incident();
+        assert_eq!(inc.call_ended(), Step::None);
         assert_eq!(inc.button(), Step::None);
         assert_eq!(inc.tick(DEFAULT_COUNTDOWN_MS), Step::None);
         assert_eq!(inc.modem_event(ok()), Step::None);

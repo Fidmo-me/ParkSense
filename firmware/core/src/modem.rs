@@ -387,6 +387,15 @@ pub fn parse_cmgs(line: &[u8]) -> Option<u16> {
     parse_code(rest)
 }
 
+/// True if the line reports that a voice call is over: `VOICE CALL: END: <time>` or `NO CARRIER`.
+/// [Checked: A76XX manual V1.12, 2.2.3 and 7.2.2 show `VOICE CALL: END: <time>` after a local
+/// hang-up; 2.2.1 lists `NO CARRIER` for a failed call. What the modem reports when the OTHER side
+/// or the network ends the call is not documented there: НЕ ПРОВЕРЕНО, capture it on the board]
+pub fn is_call_end(line: &[u8]) -> bool {
+    let l = line.trim_ascii();
+    l.starts_with(b"VOICE CALL: END") || l == b"NO CARRIER"
+}
+
 /// True if the received bytes are the SMS input prompt `>` (usually `"> "` without line end).
 pub fn is_sms_prompt(data: &[u8]) -> bool {
     data.trim_ascii() == b">"
@@ -830,8 +839,9 @@ pub enum Event {
     /// The delay requested by the last [`Action::Wait`] elapsed.
     DelayElapsed,
     /// The user pressed "I'm OK" after the countdown (decision 25). A command in flight is
-    /// finished first; then the call is hung up (if one was dialled) and, if the alarm SMS may
-    /// have reached the relative, an all-clear SMS follows. Also accepted after `Finished`,
+    /// finished first; then the call is hung up (if one was dialled) and, if the alarm may have
+    /// reached the relative (SMS body handed to the modem or a call dialled), an all-clear SMS
+    /// follows. Also accepted after `Finished`,
     /// because the machine never hangs up a placed call by itself. Ignored before `Start`
     /// (the countdown in `alarm.rs` owns the button then) and after a first cancel.
     UserCancel,
@@ -1048,9 +1058,10 @@ impl EmergencySequence {
         }
     }
 
-    /// The relative gets the all-clear only if the alarm SMS may have reached them.
+    /// The relative gets the all-clear only if the alarm may have reached them: the alarm SMS body
+    /// was handed to the modem, or their phone may have rung.
     fn after_hangup(&mut self) -> Action {
-        if self.alarm_body_sent {
+        if self.alarm_body_sent || self.dial_attempted {
             self.start_sms(SmsKind::AllClear)
         } else {
             self.finish()
@@ -2455,6 +2466,60 @@ mod tests {
             })
         );
         assert_eq!(s.handle(Event::UserCancel), Action::None);
+    }
+
+    #[test]
+    fn cancel_after_only_the_call_went_out_still_sends_all_clear() {
+        // the alarm SMS never reached the body stage, but the relative's phone rang
+        let cfg = SequenceConfig {
+            gnss_prewarmed: true,
+            ..SequenceConfig::default()
+        }; // 2 SMS attempts
+        let mut s = EmergencySequence::new(cfg, None);
+        run_to_sms(&mut s);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Final(FinalResult::CmsError(Some(500)))); // no prompt, attempt 1
+        s.handle(Event::Final(FinalResult::Ok));
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::CmsError(Some(500)))), // attempt 2
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+        s.handle(Event::Final(FinalResult::Ok)); // call placed -> GNSS query
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::Hangup, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            all_clear_sms_ok(&mut s, cfg),
+            Action::Finished(Outcome {
+                call_placed: true,
+                user_cancelled: true,
+                all_clear_sms_sent: true,
+                ..outcome()
+            })
+        );
+    }
+
+    #[test]
+    fn call_end_reports_are_recognised() {
+        assert!(is_call_end(b"VOICE CALL: END: 000017\r\n"));
+        assert!(is_call_end(b"VOICE CALL: END: 000033"));
+        assert!(is_call_end(b"\r\nNO CARRIER\r\n"));
+        for line in [
+            &b"VOICE CALL: BEGIN"[..],
+            b"OK",
+            b"NO CARRIERX",
+            b"BUSY",
+            b"+CMGS: 1",
+            b"",
+        ] {
+            assert!(!is_call_end(line), "{line:?}");
+        }
     }
 
     #[test]
