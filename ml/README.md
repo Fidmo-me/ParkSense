@@ -55,7 +55,7 @@ Data layout: a recording is a float array `(n_samples, n_channels)`; windows are
   accelerometer only. Labels 1/2/3 = StartHesitation/Turn/Walking (decision 21; score with
   `evaluate.py --positive 1 2 3`); defog windows with any `Valid = false` sample are dropped
   and each valid stretch is its own recording (decision 22); a class labels a window if it
-  covers >= `--min-overlap` of it (default 0.5, decision 23, to be confirmed). Example:
+  covers >= `--min-overlap` of it (default 0.5, decision 23). Example:
   `python src/fog_dataset.py "data/raw/competition/Competition Dataset" --window-s 2
   --step-s 0.5 --out data/processed/fog_w2_s0.5.npz`.
 - `parity.py` — writes `firmware/core/testdata/window_vectors.txt`, which a Rust test uses to
