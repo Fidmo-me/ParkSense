@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<!-- AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-16) for the team; the team decides. Detailed version: docs/protocol-questions.md -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>ParkSense: три вопроса по приложению</title>
+<style>
+  :root {
+    --page: #f2f2f7;
+    --surface: #ffffff;
+    --ink: #1c2330;
+    --muted: #5b6472;
+    --line: rgba(60, 60, 67, 0.18);
+    --blue: #1f6feb;
+    --blue-soft: rgba(31, 111, 235, 0.09);
+    --red: #c62828;
+    --amber: #b45309;
+    --amber-soft: rgba(180, 83, 9, 0.09);
+    --screen: #ffffff;
+    --bezel: #1c1c1e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #000000;
+      --surface: #1c1c1e;
+      --ink: #f2f2f7;
+      --muted: #a1a1aa;
+      --line: rgba(235, 235, 245, 0.16);
+      --blue: #58a6ff;
+      --blue-soft: rgba(88, 166, 255, 0.12);
+      --red: #ff6b6b;
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.12);
+      --screen: #2c2c2e;
+      --bezel: #48484a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink);
+    font: 17px/1.47 -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
+  }
+  main {
+    max-width: 640px;
+    margin: 0 auto;
+    padding: max(20px, env(safe-area-inset-top)) 16px max(40px, env(safe-area-inset-bottom));
+  }
+  h1 { font-size: 30px; line-height: 1.15; letter-spacing: -0.02em; margin: 8px 0 10px; }
+  h2 { font-size: 24px; line-height: 1.2; letter-spacing: -0.01em; margin: 0 0 10px; }
+  h3 { font-size: 19px; line-height: 1.3; margin: 0; }
+  p { margin: 0 0 12px; }
+  .lead { color: var(--muted); }
+
+  /* How to answer */
+  .answer {
+    background: var(--surface);
+    border-radius: 14px;
+    padding: 16px;
+    margin: 18px 0 8px;
+  }
+  .answer p:last-child { margin-bottom: 0; }
+  .code {
+    display: inline-block;
+    font-weight: 700;
+    font-size: 22px;
+    letter-spacing: 0.04em;
+    color: var(--blue);
+    background: var(--blue-soft);
+    border-radius: 10px;
+    padding: 4px 12px;
+    margin: 4px 0 8px;
+  }
+
+  /* Question blocks */
+  .question { margin-top: 40px; }
+  .qnum {
+    display: inline-grid;
+    place-items: center;
+    width: 34px; height: 34px;
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--page);
+    font-weight: 700;
+    font-size: 18px;
+    margin-bottom: 10px;
+  }
+
+  /* Sequence of events (a real sequence, so it is drawn as steps) */
+  .story { list-style: none; padding: 0; margin: 4px 0 16px; }
+  .story li {
+    position: relative;
+    padding: 0 0 10px 22px;
+  }
+  .story li::before {
+    content: "";
+    position: absolute; left: 4px; top: 9px;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted);
+  }
+  .story li::after {
+    content: "";
+    position: absolute; left: 7px; top: 19px; bottom: -9px;
+    width: 2px; background: var(--line);
+  }
+  .story li:last-child::after { display: none; }
+  .story li:last-child { padding-bottom: 0; }
+  .story .end { font-weight: 600; }
+  .story-title { font-weight: 600; margin: 14px 0 6px; }
+
+  /* What goes wrong today */
+  .now {
+    background: var(--amber-soft);
+    border-radius: 14px;
+    padding: 14px 16px 16px;
+    margin: 0 0 18px;
+  }
+  .now h3 { color: var(--amber); margin-bottom: 8px; }
+
+  /* Options: an inset grouped list, like iOS settings */
+  .options {
+    background: var(--surface);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .option { padding: 16px; border-top: 1px solid var(--line); }
+  .option:first-child { border-top: 0; }
+  .option.pick { box-shadow: inset 4px 0 0 var(--blue); background: var(--blue-soft); }
+  .option-head {
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    column-gap: 8px;
+    row-gap: 6px;
+    align-items: baseline;
+    margin-bottom: 8px;
+  }
+  .letter {
+    font-weight: 800;
+    font-size: 22px;
+  }
+  .option-head .tag { grid-column: 2; justify-self: start; }
+  .pick .letter { color: var(--blue); }
+  .tag {
+    font-size: 14px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--blue);
+    border-radius: 999px;
+    padding: 2px 10px;
+  }
+  .tag.no { background: var(--muted); }
+  .pros { margin: 10px 0 0; padding: 0; list-style: none; font-size: 16px; }
+  .pros li { padding-left: 22px; position: relative; margin-top: 4px; }
+  .pros li::before { position: absolute; left: 0; font-weight: 700; }
+  .pros .plus::before { content: "+"; color: var(--blue); }
+  .pros .minus::before { content: "−"; color: var(--amber); }
+
+  /* Phone mock of the real ParkSense log */
+  .phone {
+    max-width: 330px;
+    border: 7px solid var(--bezel);
+    border-radius: 26px;
+    background: var(--screen);
+    padding: 12px 14px 10px;
+    margin: 6px 0 2px;
+    font-family: system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    line-height: 1.35;
+  }
+  .phone .app { font-weight: 700; font-size: 17px; }
+  .phone .section { font-weight: 700; font-size: 15px; margin: 8px 0 2px; }
+  .phone ul { list-style: none; margin: 0; padding: 0; }
+  .phone li { display: grid; gap: 1px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .phone li:last-child { border-bottom: 0; }
+  .phone time { font-size: 13px; color: var(--muted); }
+  .phone strong { color: var(--red); }
+  .phone .detail { font-size: 14px; }
+  .phone .bad { color: var(--amber); font-weight: 600; }
+  .phone .empty { color: var(--muted); padding: 8px 0; }
+  .phone .chart { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .phone .note { font-size: 13px; color: var(--muted); padding-top: 6px; }
+  .caption { font-size: 14px; color: var(--muted); margin: 6px 0 0; }
+
+  .aside {
+    border-left: 3px solid var(--line);
+    padding: 2px 0 2px 14px;
+    margin: 16px 0 0;
+    color: var(--muted);
+    font-size: 16px;
+  }
+
+  /* Recap */
+  .recap { margin-top: 44px; }
+  .recap .answer { margin-top: 10px; }
+
+  details {
+    background: var(--surface);
+    border-radius: 14px;
+    margin-top: 28px;
+  }
+  summary {
+    cursor: pointer;
+    padding: 14px 16px;
+    font-weight: 600;
+    min-height: 44px;
+  }
+  summary:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; border-radius: 14px; }
+  details .inner { padding: 0 16px 16px; font-size: 15px; }
+  details code { font: 14px/1.4 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+  footer { margin-top: 28px; font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+  <h1>Три вопроса по приложению ParkSense</h1>
+  <p class="lead">Нужно ваше решение. Читать минут пять. Ничего не сломается при любом ответе: SMS и звонок родным уходят всегда. Вопросы только о том, что человек увидит в журнале приложения.</p>
+
+  <div class="answer">
+    <p>Как ответить: напишите в чат три буквы, по одной на вопрос. Например:</p>
+    <div class="code">1А 2Б 3А</div>
+    <p>Это то, что советует ИИ. Можно выбрать другое и дописать своё.</p>
+  </div>
+
+  <!-- Question 1 -->
+  <section class="question" aria-labelledby="q1">
+    <div class="qnum" aria-hidden="true">1</div>
+    <h2 id="q1">Пояс не знает, который час. Что показать в журнале?</h2>
+    <p>У пояса нет своих часов с батарейкой. Время он узнаёт, как телефон: от оператора связи, а если не получилось — от GPS. Бывает, что времени пока нет:</p>
+    <ul class="pros">
+      <li class="minus">сразу после того, как отключали аккумулятор (например, чтобы прошить плату);</li>
+      <li class="minus">в подвале или там, где нет сети;</li>
+      <li class="minus">если оператор вообще не передаёт время (для наших операторов не проверено). GPS включается только при падении, так что тогда пояс может не знать время до первой тревоги.</li>
+    </ul>
+    <p style="margin-top:12px">Если в этот момент случится падение или застывание, у события не будет времени.</p>
+
+    <div class="now">
+      <h3>Что будет, если ничего не решить</h3>
+      <div class="phone" role="img" aria-label="Журнал: падение показано с датой 1 января 1970 года, на графике его нет">
+        <div class="app">ParkSense</div>
+        <div class="section">События по дням</div>
+        <div class="chart"><span>Падения за 16.12</span><span>0</span></div>
+        <div class="section">Журнал</div>
+        <ul>
+          <li><time>01.01.1970</time><strong>Событие: падение</strong><span class="detail">длительность 4.5 с, не отменено</span></li>
+        </ul>
+      </div>
+      <p class="caption">Падение в журнале «из 1970 года», а с графика оно пропадает совсем. Человек увидит меньше падений, чем было.</p>
+    </div>
+
+    <div class="options">
+      <div class="option pick">
+        <div class="option-head"><span class="letter">А</span><h3>Писать «время неизвестно»</h3><span class="tag">Совет ИИ</span></div>
+        <div class="phone" role="img" aria-label="Журнал: время неизвестно, получено 16 декабря в 15:04; на графике отдельная строка про событие без времени">
+          <div class="app">ParkSense</div>
+          <div class="section">События по дням</div>
+          <div class="chart"><span>Падения за 16.12</span><span>0</span></div>
+          <div class="note">Ещё 1 событие без времени</div>
+          <div class="section">Журнал</div>
+          <ul>
+            <li><time>Время неизвестно (получено 16.12.2026, 15:04)</time><strong>Событие: падение</strong><span class="detail">длительность 4.5 с</span></li>
+          </ul>
+        </div>
+        <ul class="pros">
+          <li class="plus">Событие не теряется, и честно сказано, что времени нет.</li>
+          <li class="plus">Делается быстро.</li>
+          <li class="minus">«Получено» — это когда телефон принял событие, а не когда человек упал. Так и подписано.</li>
+        </ul>
+      </div>
+
+      <div class="option">
+        <div class="option-head"><span class="letter">Б</span><h3>Пояс сам досчитает время позже</h3></div>
+        <p>Пояс помнит, сколько секунд прошло с включения. Когда узнает время, пересчитает события задним числом.</p>
+        <div class="phone" role="img" aria-label="Журнал: падение с правильным временем 16 декабря 14:58">
+          <div class="app">ParkSense</div>
+          <div class="section">Журнал</div>
+          <ul>
+            <li><time>16.12.2026, 14:58:12</time><strong>Событие: падение</strong><span class="detail">длительность 4.5 с</span></li>
+          </ul>
+        </div>
+        <ul class="pros">
+          <li class="plus">Почти у всех событий будет настоящее время.</li>
+          <li class="minus">Нужна память событий на поясе, а её ещё не утвердили (план на недели 9–11).</li>
+          <li class="minus">Если аккумулятор отключили до того, как время появилось, всё равно будет «время неизвестно». Поэтому это дополнение к А, а не замена.</li>
+        </ul>
+      </div>
+
+      <div class="option">
+        <div class="option-head"><span class="letter">В</span><h3>Не отправлять события без времени</h3><span class="tag no">Не советую</span></div>
+        <div class="phone" role="img" aria-label="Журнал пуст, хотя падение было">
+          <div class="app">ParkSense</div>
+          <div class="section">Журнал</div>
+          <div class="empty">Пока нет записей.</div>
+        </div>
+        <ul class="pros">
+          <li class="minus">Падение было, а в журнале пусто. Для испытаний и отчёта такие события нужны.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Question 2 -->
+  <section class="question" aria-labelledby="q2">
+    <div class="qnum" aria-hidden="true">2</div>
+    <h2 id="q2">Человек нажал «Я в порядке». Но когда?</h2>
+    <p>Теперь кнопку можно нажать в двух разных ситуациях, и для родных это совсем разные истории:</p>
+
+    <p class="story-title">Нажал вовремя</p>
+    <ol class="story">
+      <li>Пояс заметил падение и пищит.</li>
+      <li>Человек нажимает «Я в порядке», пока не прошли 30 секунд.</li>
+      <li class="end">Родным ничего не ушло.</li>
+    </ol>
+
+    <p class="story-title">Нажал поздно</p>
+    <ol class="story">
+      <li>Пояс заметил падение, 30 секунд прошли.</li>
+      <li>Родным ушла SMS о падении, идёт звонок.</li>
+      <li>Человек нажимает «Я в порядке».</li>
+      <li class="end">Звонок сбрасывается, родным уходит SMS «тревога отменена». Они уже успели испугаться.</li>
+    </ol>
+
+    <div class="now">
+      <h3>Что будет, если ничего не решить</h3>
+      <div class="phone" role="img" aria-label="Журнал: две одинаковые записи, обе отменено пользователем">
+        <div class="app">ParkSense</div>
+        <div class="section">Журнал</div>
+        <ul>
+          <li><time>16.12.2026, 15:20:02</time><strong>Событие: падение</strong><span class="detail">отменено пользователем</span></li>
+          <li><time>16.12.2026, 11:41:37</time><strong>Событие: падение</strong><span class="detail">отменено пользователем</span></li>
+        </ul>
+      </div>
+      <p class="caption">Обе записи одинаковые. По журналу не понять, что во втором случае родные получили SMS и звонок.</p>
+    </div>
+
+    <div class="options">
+      <div class="option">
+        <div class="option-head"><span class="letter">А</span><h3>Оставить как есть</h3></div>
+        <p>Одно слово «отменено» для обоих случаев, как на картинке выше.</p>
+        <ul class="pros">
+          <li class="plus">Ничего менять не надо.</li>
+          <li class="minus">Журнал говорит «отменено», хотя родные уже получили тревогу.</li>
+        </ul>
+      </div>
+
+      <div class="option pick">
+        <div class="option-head"><span class="letter">Б</span><h3>Три разные записи</h3><span class="tag">Совет ИИ</span></div>
+        <div class="phone" role="img" aria-label="Журнал: три разных записи: помощь вызвана, отменено вовремя, отменено после тревоги">
+          <div class="app">ParkSense</div>
+          <div class="section">Журнал</div>
+          <ul>
+            <li><time>16.12.2026, 18:05:44</time><strong>Событие: падение</strong><span class="detail">Помощь вызвана</span></li>
+            <li><time>16.12.2026, 15:20:02</time><strong>Событие: падение</strong><span class="detail">Отменено вовремя: никому не отправлено</span></li>
+            <li><time>16.12.2026, 11:41:37</time><strong>Событие: падение</strong><span class="detail">Отменено после тревоги: родным ушло «тревога отменена»</span></li>
+          </ul>
+        </div>
+        <ul class="pros">
+          <li class="plus">Сразу понятно, что произошло.</li>
+          <li class="plus">Просто сделать.</li>
+          <li class="minus">Не видно, дошла ли SMS на самом деле.</li>
+        </ul>
+      </div>
+
+      <div class="option">
+        <div class="option-head"><span class="letter">В</span><h3>Три записи и что реально ушло</h3></div>
+        <div class="phone" role="img" aria-label="Журнал: помощь вызвана, SMS отправлена, звонок набран">
+          <div class="app">ParkSense</div>
+          <div class="section">Журнал</div>
+          <ul>
+            <li><time>16.12.2026, 18:05:44</time><strong>Событие: падение</strong><span class="detail">Помощь вызвана. SMS отправлена, звонок набран</span></li>
+          </ul>
+        </div>
+        <ul class="pros">
+          <li class="plus">Видно, сработала ли связь. Удобно для испытаний и отчёта.</li>
+          <li class="minus">Больше работы.</li>
+          <li class="minus">«SMS отправлена» значит, что модем её отправил, а не что родные её прочитали. Это надо честно подписать.</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="aside">И ещё про застывание. У застывания нет 30 секунд и нет вызова помощи, поэтому непонятно, что там отменяет кнопка. Это часть детектора, его пишете вы сами. Пока не решите, пояс будет писать для застывания «не отменено». Если есть идея, что должна делать кнопка при застывании, допишите в ответе.</p>
+  </section>
+
+  <!-- Question 3 -->
+  <section class="question" aria-labelledby="q3">
+    <div class="qnum" aria-hidden="true">3</div>
+    <h2 id="q3">Как оформить изменения?</h2>
+    <p>У формата сообщений пояса есть номер версии, как у формата файла. Мы сами записали правило: поменял смысл — подними номер, чтобы старые пояса и старые приложения не путались. Но ни одного пояса ещё нет, а приложением никто не пользуется. Путать некого.</p>
+
+    <div class="options">
+      <div class="option pick">
+        <div class="option-head"><span class="letter">А</span><h3>Дописать текущую версию</h3><span class="tag">Совет ИИ</span></div>
+        <ul class="pros">
+          <li class="plus">Меньше работы. Записываем, что смысл уточнили до выпуска первого пояса.</li>
+          <li class="plus">Правило про номер версии начинаем соблюдать, когда пояс заработает.</li>
+        </ul>
+      </div>
+      <div class="option">
+        <div class="option-head"><span class="letter">Б</span><h3>Сделать версию 2</h3></div>
+        <ul class="pros">
+          <li class="plus">Строго по нашему правилу.</li>
+          <li class="minus">Лишняя работа: переделать примеры и проверки. Сейчас это никому не помогает.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Recap -->
+  <section class="recap" aria-labelledby="recap">
+    <h2 id="recap">Ответ</h2>
+    <div class="answer">
+      <p>Напишите в чат три буквы. Совет ИИ:</p>
+      <div class="code">1А 2Б 3А</div>
+      <p>После ответа Claude запишет решения в журнал решений и сделает часть для пояса. Приложение — роль C или Claude, как договоритесь.</p>
+    </div>
+  </section>
+
+  <details>
+    <summary>Для того, кто пишет код</summary>
+    <div class="inner">
+      <p>Поля пакета из <code>firmware/core/PROTOCOL.md</code>: <code>timestamp_s</code> (unix-секунды) и <code>value_b</code>.</p>
+      <p><b>1А.</b> Пояс пишет <code>timestamp_s = 0</code>. Приложение считает «время неизвестно» любое значение меньше <code>1767225600</code> (2026-01-01 UTC, это <code>MIN_PLAUSIBLE_UNIX_S</code> в <code>modem.rs</code>). Особое значение <code>0xFFFFFFFF</code>, как у координат, хуже: мусорное время вроде 2004 года всё равно показалось бы как настоящее. Для пакета <code>STATUS</code> то же правило.</p>
+      <p><b>1Б.</b> Нужен журнал во флеш-памяти. В нём хранится отметка «секунды с включения», пересчёт делается до отправки по BLE.</p>
+      <p><b>2Б.</b> <code>value_b</code> для <code>FALL_EVENT</code>: 0 — не отменено, 1 — отменено во время отсчёта, 2 — отменено после тревоги. Сейчас <code>app/src/format.ts</code> показывает всё, кроме 1, как «не отменено», поэтому прошивку и приложение надо менять вместе.</p>
+      <p><b>2В.</b> Биты <code>value_b</code>: 0 — отменено, 1 — после тревоги, 2 — модем подтвердил SMS тревоги, 3 — звонок набран, 4 — модем подтвердил SMS отмены. Данные уже есть в <code>modem::Outcome</code>.</p>
+      <p><b>Застывание.</b> Для <code>FOG_EVENT</code> <code>value_b = 0</code>, пока команда не решит иначе.</p>
+      <p><b>3.</b> Правило версий: <code>PROTOCOL.md</code>, раздел 5. Править в четырёх местах сразу: <code>proto.rs</code>, <code>app/src/proto.ts</code> и экраны, <code>PROTOCOL.md</code>, тестовые векторы (раздел 4).</p>
+      <p>Подробная версия: <code>docs/protocol-questions.md</code>.</p>
+    </div>
+  </details>
+
+  <footer>
+    <p>Черновик подготовил ИИ (Claude) 16.12.2026, решает команда. ParkSense — учебный прототип, не медицинское изделие.</p>
+  </footer>
+
+</main>
+</body>
+</html>
