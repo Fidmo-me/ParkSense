@@ -53,4 +53,4 @@ Renders: `docs/hardware/img/sculta_belt_assembly.png`, `sculta_belt_exploded.png
 
 Once real sizes are known, change the numbers at the top of the file. The layout is computed from them.
 
-The older OpenSCAD draft `hardware/cad/belt_module.scad` uses the parts list from before 2026-12-14 (FPC antenna, 603450 cell, no charger or DRV board).
+The older OpenSCAD draft `hardware/cad/belt_module.scad` uses the parts list from before 2026-12-14 (FPC antenna, no charger or DRV board); only its battery was already changed to the 802260 cell.

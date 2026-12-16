@@ -11,12 +11,13 @@ Decisions log: `docs/decisions.md`. Team of three, ~8 h/week each.
 
 | Path | What | Language |
 |---|---|---|
-| `firmware/core` | Hardware-independent logic (alarm, BLE packet, modem AT layer), `no_std`, host-tested | Rust |
+| `firmware/core` | Hardware-independent logic (alarm, fall incident, BLE packet, modem AT layer, power rules, IMU scaling, windows, PSML reader), `no_std`, host-tested | Rust |
 | `firmware/wearable` | Belt module firmware, ESP32-S3, `esp-idf-svc`, **own workspace and `esp` toolchain** | Rust |
-| `tools` | Laptop utilities (dataset conversion, parity checks) | Rust |
+| `tools` | Laptop utilities (`verify-model` works; dataset conversion and log parsing are planned) | Rust |
 | `ml` | Preprocessing, windowing, LOSO, metrics, model export | Python 3.12 |
 | `app` | PWA, zero dependencies, TS stripped by Node at build time | TypeScript |
 | `hardware/cad`, `hardware/sculta` | Belt enclosure drafts (OpenSCAD, Sculta) | |
+| `videos` | Simulation cartoon and how to make new ones (AI-made, labelled as a simulation) | Python, JS |
 | `docs` | BOM, test protocols, research, consent form, devlog (team only), `ai-log/` (AI process logs, disclosure) | |
 
 The root `Cargo.toml` workspace contains only `firmware/core` and `tools`.
@@ -29,12 +30,11 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# ML (from ml/). ml/.venv currently has only ruff; numpy/scipy/sklearn/pytest are in the system
-# Python. To fix the venv (needs the user's OK, installs packages):
-#   .venv/Scripts/python -m pip install -e ".[dev]"
+# ML (from ml/). ml/.venv has the "dev" extra installed (numpy, scipy, sklearn, pytest, ruff; no torch).
+# To rebuild it (needs the user's OK, installs packages): .venv/Scripts/python -m pip install -e ".[dev]"
 .venv/Scripts/python -m ruff check .
 .venv/Scripts/python -m ruff format --check .
-python -m pytest -q
+.venv/Scripts/python -m pytest -q
 
 # PWA (from app/, needs Node >= 23.6 for TS type stripping)
 npm test

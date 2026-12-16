@@ -53,7 +53,8 @@ Minimum viable scope and the order in which features are cut if we fall behind a
  relative's phone (never 103/112)
 
  Rust library firmware/core (no_std, tested on a laptop):
-   alarm (countdown), modem (AT layer), proto (BLE packet)
+   alarm (countdown), incident (one fall from alarm to call end), modem (AT layer),
+   power (charging rules), proto (BLE packet), imu, window, psml (model file reader)
  Python (ml/): data preparation, training, LOSO evaluation, model export
 ```
 
@@ -63,14 +64,15 @@ Minimum viable scope and the order in which features are cut if we fall behind a
 
 | Path | Contents |
 |---|---|
-| `firmware/core/` | Rust `no_std` library: hardware-independent logic of the belt module (`alarm`, `modem`, `proto`) |
+| `firmware/core/` | Rust `no_std` library: hardware-independent logic of the belt module (`alarm`, `incident`, `modem`, `power`, `proto`, `imu`, `window`, `psml`) |
 | `firmware/wearable/` | Rust firmware for the belt module (ESP32-S3, own toolchain, own workspace) |
-| `tools/` | Rust laptop utilities (dataset conversion, model parity check, log parsing: planned) |
+| `tools/` | Rust laptop utilities (`verify-model` checks a model file; dataset conversion and log parsing are planned) |
 | `ml/` | Python: data scripts, preprocessing, LOSO evaluation, model export (raw data is not committed) |
 | `app/` | TypeScript PWA with a BLE simulator |
 | `hardware/` | Schematics, CAD (OpenSCAD) and STL files (drafts) |
 | `docs/` | Bill of materials (`bom.md`), test protocols (`test-protocols/`), safety (`safety.md`), consent form (`consent-form.md`), development log (`devlog/`), defense preparation, research notes (`research/`) |
 | `tests/` | Test data and scripts (empty for now) |
+| `videos/` | Simulation cartoon of the finished belt (AI-made, not a demo of a real device) and how it was made |
 | `AI_USAGE.md` | Disclosure of AI assistance |
 
 Files starting with an `AI-DRAFT` marker were drafted by an AI assistant and must be reviewed and understood by the team before they are relied on.

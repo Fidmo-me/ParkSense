@@ -16,6 +16,8 @@
 
 ## 2. Структура репозитория
 
+Это исходный план. Как папки устроены сейчас, см. таблицу «Repository layout» в [README.md](README.md).
+
 ```
 ParkSense/
 ├─ PLAN.md, CODE_PLAN.md, README.md, AI_USAGE.md

@@ -9,7 +9,7 @@ Layout:
 - `export/` — export of quantized weights and test vectors for the Rust inference code.
 - `notebooks/` — experiments.
 
-Datasets (check licenses before use, record them in `docs/sources.md`):
+Datasets (check licenses before use, record them in `docs/research/licenses.md`):
 SisFall, Kaggle "Parkinson's Freezing of Gait Prediction".
 
 ## Scaffold in `src/` (AI-DRAFT)
