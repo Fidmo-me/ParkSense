@@ -322,6 +322,24 @@ pub fn signal_quality(buf: &mut [u8]) -> Result<&[u8], ModemError> {
     compose(buf, &[b"AT+CSQ\r"])
 }
 
+// Time (decision 14): with `AT+CTZU=1` the modem sets its clock and time zone from the network
+// (NITZ); the firmware reads `AT+CCLK?` and keeps the time itself. Fallback: the UTC time of a
+// GNSS fix (GNSS runs only after a confirmed fall, decision 27). Whether Kazakh operators send
+// NITZ is NOT VERIFIED: check with the real SIM.
+
+/// `AT+CTZU=1\r` - let the modem update its clock and time zone from the network (NITZ).
+/// [Checked: A76XX manual V1.12, 4.2.11; replies `OK`, the setting is nonvolatile (factory 0),
+/// max 9 s]
+pub fn auto_time_update_on(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CTZU=1\r"])
+}
+
+/// `AT+CCLK?\r` - read the modem clock, answer parsed by [`parse_cclk`]. [Checked: A76XX manual
+/// V1.12, 3.2.10; replies `+CCLK: <time>` then `OK`, max 9 s]
+pub fn clock_query(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CCLK?\r"])
+}
+
 // ---------------------------------------------------------------------------------------------
 // Response parsers. Input: one received line (CR/LF/space around it is ignored).
 // ---------------------------------------------------------------------------------------------
@@ -544,6 +562,106 @@ pub fn parse_csq(line: &[u8]) -> Option<SignalQuality> {
     })
 }
 
+/// Earliest time the firmware should accept as a set clock: 2026-01-01T00:00:00Z. A modem clock
+/// that the network never set shows some older default (the default is not in the manual).
+pub const MIN_PLAUSIBLE_UNIX_S: u32 = 1_767_225_600;
+
+fn num2(a: u8, b: u8) -> Option<u32> {
+    if a.is_ascii_digit() && b.is_ascii_digit() {
+        Some(u32::from(a - b'0') * 10 + u32::from(b - b'0'))
+    } else {
+        None
+    }
+}
+
+/// Two-digit year mapped to the manual's range 1970..=2069 (3.2.10): 70..=99 -> 19yy, else 20yy.
+fn full_year(yy: u32) -> u32 {
+    if yy >= 70 { 1900 + yy } else { 2000 + yy }
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Seconds since 1970-01-01T00:00:00Z of a civil time (year >= 1970); `None` if a field is out
+/// of range. Days are counted with the "days from civil" method (years start in March, so the
+/// leap day is the last day of the year).
+fn unix_seconds(year: u32, month: u32, day: u32, h: u32, m: u32, sec: u32) -> Option<i64> {
+    if day == 0 || day > days_in_month(year, month) || h > 23 || m > 59 || sec > 59 {
+        return None;
+    }
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = i64::from((month + 9) % 12);
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + i64::from(h) * 3_600 + i64::from(m) * 60 + i64::from(sec))
+}
+
+/// Parse `+CCLK: "yy/MM/dd,hh:mm:ss+zz"` (local time, `zz` = offset from GMT in quarters of an
+/// hour, -96..=96) into UTC unix seconds. [Checked: A76XX manual V1.12, 3.2.10] `None` for other
+/// lines, malformed or impossible times, and a time without the zone: the manual says the zone is
+/// returned only when it is valid (factory value: invalid), and without it there is no UTC.
+/// Check the result against [`MIN_PLAUSIBLE_UNIX_S`] before trusting it.
+pub fn parse_cclk(line: &[u8]) -> Option<u32> {
+    let t = line
+        .trim_ascii()
+        .strip_prefix(b"+CCLK:")?
+        .trim_ascii()
+        .strip_prefix(b"\"")?
+        .strip_suffix(b"\"")?;
+    let &[
+        y1,
+        y2,
+        b'/',
+        mo1,
+        mo2,
+        b'/',
+        d1,
+        d2,
+        b',',
+        h1,
+        h2,
+        b':',
+        mi1,
+        mi2,
+        b':',
+        s1,
+        s2,
+        sign,
+        z1,
+        z2,
+    ] = t
+    else {
+        return None;
+    };
+    let zone = i64::from(num2(z1, z2).filter(|z| *z <= 96)?) * 15 * 60;
+    let zone = match sign {
+        b'+' => zone,
+        b'-' => -zone,
+        _ => return None,
+    };
+    let local = unix_seconds(
+        full_year(num2(y1, y2)?),
+        num2(mo1, mo2)?,
+        num2(d1, d2)?,
+        num2(h1, h2)?,
+        num2(mi1, mi2)?,
+        num2(s1, s2)?,
+    )?;
+    u32::try_from(local - zone).ok()
+}
+
 /// A GNSS position in degrees * 1e7 (north and east positive).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
@@ -672,6 +790,45 @@ pub fn parse_gnss_info(line: &[u8]) -> Result<Option<Position>, ParseError> {
             }
         }
     }
+}
+
+/// Fields [`parse_gnss_utc`] looks at: up to the UTC time of the widest layout.
+const GNSS_TIME_FIELDS: usize = GNSS_FIELDS + 2;
+
+/// UTC unix seconds from the `<date>` (`ddmmyy`) and `<UTC-time>` (`hhmmss.ss`) fields of a
+/// `+CGNSSINFO:` fix line; `None` without a valid fix or with damaged fields. [Checked: A76XX
+/// manual V1.12, 24.2.12: in all three layouts the date and the time follow `E`/`W`, which is how
+/// they are found, as in [`parse_gnss_info`]]
+pub fn parse_gnss_utc(line: &[u8]) -> Option<u32> {
+    parse_gnss_info(line).ok()??;
+    let rest = line.trim_ascii().strip_prefix(b"+CGNSSINFO:")?;
+    let mut fields: [&[u8]; GNSS_TIME_FIELDS] = [&[]; GNSS_TIME_FIELDS];
+    for (slot, part) in fields.iter_mut().zip(rest.split(|c| *c == b',')) {
+        *slot = part.trim_ascii();
+    }
+    let k = (4..=6).find(|&i| matches!(fields[i], b"N" | b"S"))?;
+    let &[d1, d2, mo1, mo2, y1, y2] = fields[k + 3] else {
+        return None;
+    };
+    let mut time = fields[k + 4].split(|c| *c == b'.');
+    let &[h1, h2, mi1, mi2, s1, s2] = time.next()? else {
+        return None;
+    };
+    // optional fraction of a second: digits only, at most one point
+    if let Some(frac) = time.next()
+        && (!frac.iter().all(u8::is_ascii_digit) || time.next().is_some())
+    {
+        return None;
+    }
+    let t = unix_seconds(
+        full_year(num2(y1, y2)?),
+        num2(mo1, mo2)?,
+        num2(d1, d2)?,
+        num2(h1, h2)?,
+        num2(mi1, mi2)?,
+        num2(s1, s2)?,
+    )?;
+    u32::try_from(t).ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1647,6 +1804,126 @@ mod tests {
             b"OK",
         ] {
             assert_eq!(parse_csq(line), None, "{line:?}");
+        }
+    }
+
+    // ---- time (decision 14; lines follow manual V1.12, 3.2.10, 4.2.11 and 24.2.12) ----
+
+    #[test]
+    fn time_builders_produce_exact_bytes() {
+        let mut b = [0u8; 16];
+        assert_eq!(auto_time_update_on(&mut b).unwrap(), b"AT+CTZU=1\r");
+        assert_eq!(clock_query(&mut b).unwrap(), b"AT+CCLK?\r");
+        let mut short = [0u8; 8];
+        assert_eq!(clock_query(&mut short), Err(ModemError::BufferTooSmall));
+    }
+
+    #[test]
+    fn cclk_local_time_is_converted_to_utc() {
+        // examples printed in the manual (3.2.10): GMT+2 and GMT+8
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"14/01/01,02:14:36+08\"\r\n"),
+            Some(1_388_535_276)
+        );
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"08/05/06,14:28:10+32\""),
+            Some(1_210_055_290)
+        );
+        // Kazakhstan, GMT+5
+        assert_eq!(
+            parse_cclk(b"+CCLK:\"26/12/16,15:04:05+20\""),
+            Some(1_797_415_445)
+        );
+        // negative offset crossing midnight and the year
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"26/12/31,23:30:00-12\""),
+            Some(1_798_770_600)
+        );
+        // leap day, epoch, two-digit year ends
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"28/02/29,12:00:00+00\""),
+            Some(1_835_438_400)
+        );
+        assert_eq!(parse_cclk(b"+CCLK: \"70/01/01,00:00:00+00\""), Some(0));
+        // 2000 is a leap year (divisible by 400)
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"00/02/29,00:00:00+00\""),
+            Some(951_782_400)
+        );
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"37/12/31,23:59:59+00\""),
+            Some(2_145_916_799)
+        );
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"69/12/31,23:59:59+00\""),
+            Some(3_155_759_999)
+        );
+        assert_eq!(
+            parse_cclk(b"+CCLK: \"26/01/01,00:00:00+00\""),
+            Some(MIN_PLAUSIBLE_UNIX_S)
+        );
+    }
+
+    #[test]
+    fn cclk_rejects_bad_or_zoneless_times() {
+        for line in [
+            // no time zone: cannot be turned into UTC
+            &b"+CCLK: \"26/12/16,15:04:05\""[..],
+            b"+CCLK: 26/12/16,15:04:05+20",
+            b"+CCLK: \"26/12/16,15:04:05+97\"",
+            b"+CCLK: \"26/12/16,15:04:05+5\"",
+            b"+CCLK: \"26/12/16,15:04:05*20\"",
+            b"+CCLK: \"26/13/16,15:04:05+20\"",
+            b"+CCLK: \"26/00/16,15:04:05+20\"",
+            b"+CCLK: \"26/12/00,15:04:05+20\"",
+            b"+CCLK: \"26/04/31,15:04:05+20\"",
+            b"+CCLK: \"27/02/29,15:04:05+20\"",
+            b"+CCLK: \"26/12/16,24:04:05+20\"",
+            b"+CCLK: \"26/12/16,15:60:05+20\"",
+            b"+CCLK: \"26/12/16,15:04:60+20\"",
+            b"+CCLK: \"26-12-16,15:04:05+20\"",
+            b"+CCLK: \"2x/12/16,15:04:05+20\"",
+            b"+CCLK: \"\"",
+            b"+CCLK:",
+            b"OK",
+            // before the epoch after the offset
+            b"+CCLK: \"70/01/01,00:00:00+04\"",
+        ] {
+            assert_eq!(parse_cclk(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn gnss_utc_is_taken_from_a_fix() {
+        // manual example (three satellite counts): 13 Nov 2017, 09:19:18 UTC
+        let line = b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,091918.00,32.9,0.0,255.0,1.1,0.8,0.7\r\n";
+        assert_eq!(parse_gnss_utc(line), Some(1_510_564_758));
+        // two and four satellite counts
+        let two = b"+CGNSSINFO: 2,09,05,5507.407402,N,03739.259260,E,140324,120000.0,150.5";
+        let four = b"+CGNSSINFO: 2,09,02,00,01,5507.407402,N,03739.259260,E,140324,120000,150.5";
+        assert_eq!(parse_gnss_utc(two), Some(1_710_417_600));
+        assert_eq!(parse_gnss_utc(four), Some(1_710_417_600));
+    }
+
+    #[test]
+    fn gnss_utc_needs_a_fix_and_sane_fields() {
+        for line in [
+            &b"+CGNSSINFO:,,,,,,,,,,,,,,,"[..],
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,,091918.00,32.9",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,,32.9",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,321117,091918.00",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,13111,091918.00",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,0919,32.9",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,256060.00",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,0919x8.00",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,091918.x0",
+            // a damaged position: the line is not a valid fix, so its time is not trusted either
+            b"+CGNSSINFO: 2,09,05,00,31x3.330650,N,12121.262554,E,131117,091918.00",
+            b"+CGNSSINFO: 2,09,05,00,3113.330650,N,12121.262554,E,131117,091918.00.1",
+            b"+CCLK: \"14/01/01,02:14:36+08\"",
+        ] {
+            assert_eq!(parse_gnss_utc(line), None, "{line:?}");
         }
     }
 
