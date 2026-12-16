@@ -87,21 +87,31 @@ impl Debounce {
 pub struct ModemSwitch {
     /// Drive `MODEM_PWR` high.
     pub on: bool,
-    /// The modem was requested but the charger is connected (decision 24).
+    /// The modem was requested but the charger is connected and no incident runs (decision 24).
     pub blocked_by_charger: bool,
 }
 
 /// Decision 24: while the charger is connected the modem stays unpowered, whatever is asked.
 /// Nobody wears the belt on charge; the price is that no emergency call is possible then.
 ///
+/// Exception, decisions 26 and 28: `incident_active` = a fall was detected WITHOUT the charger and
+/// its countdown or emergency sequence is not over yet. Then the alarm wins and the modem stays
+/// powered even if the charger is plugged in meanwhile. A fall is not handled while charging, so
+/// no new incident starts on charge.
+///
 /// `charger_connected` must cover BOTH chargers: the TP4056 input (`USB_DET`) and the XIAO's
 /// own USB port (`XIAO_USB_DET`), each through its own `Debounce`, OR-ed together
 /// (`docs/hardware/power.md`). Before switching the modem off, put the UART pins to the modem
 /// into input mode so they do not back-power it.
-pub const fn modem_switch(charger_connected: bool, modem_requested: bool) -> ModemSwitch {
+pub const fn modem_switch(
+    charger_connected: bool,
+    modem_requested: bool,
+    incident_active: bool,
+) -> ModemSwitch {
+    let blocked = charger_connected && !incident_active;
     ModemSwitch {
-        on: modem_requested && !charger_connected,
-        blocked_by_charger: modem_requested && charger_connected,
+        on: modem_requested && !blocked,
+        blocked_by_charger: modem_requested && blocked,
     }
 }
 
@@ -176,14 +186,14 @@ mod tests {
     #[test]
     fn modem_is_on_only_when_requested_and_not_charging() {
         assert_eq!(
-            modem_switch(false, true),
+            modem_switch(false, true, false),
             ModemSwitch {
                 on: true,
                 blocked_by_charger: false
             }
         );
         assert_eq!(
-            modem_switch(false, false),
+            modem_switch(false, false, false),
             ModemSwitch {
                 on: false,
                 blocked_by_charger: false
@@ -194,14 +204,42 @@ mod tests {
     #[test]
     fn charger_blocks_the_modem_and_says_so() {
         assert_eq!(
-            modem_switch(true, true),
+            modem_switch(true, true, false),
             ModemSwitch {
                 on: false,
                 blocked_by_charger: true
             }
         );
         assert_eq!(
-            modem_switch(true, false),
+            modem_switch(true, false, false),
+            ModemSwitch {
+                on: false,
+                blocked_by_charger: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_running_incident_keeps_the_modem_on_despite_the_charger() {
+        // decision 26: once a fall was detected without the charger, plugging it in does not stop
+        // the alarm; the modem stays powered until the incident is over
+        assert_eq!(
+            modem_switch(true, true, true),
+            ModemSwitch {
+                on: true,
+                blocked_by_charger: false
+            }
+        );
+        assert_eq!(
+            modem_switch(false, true, true),
+            ModemSwitch {
+                on: true,
+                blocked_by_charger: false
+            }
+        );
+        // the incident alone does not switch the modem on
+        assert_eq!(
+            modem_switch(true, false, true),
             ModemSwitch {
                 on: false,
                 blocked_by_charger: false
