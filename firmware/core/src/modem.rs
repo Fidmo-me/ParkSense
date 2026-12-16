@@ -295,6 +295,33 @@ pub fn gnss_query(buf: &mut [u8]) -> Result<&[u8], ModemError> {
     compose(buf, &[b"AT+CGNSSINFO\r"])
 }
 
+// Health checks: query SIM, registration and signal while the countdown runs and log the answers.
+// They never decide whether the SMS is sent (see the emergency sequence notes below).
+
+/// `AT+CPIN?\r` - SIM state, answer parsed by [`parse_cpin`]. [Checked: A76XX manual V1.12,
+/// 6.2.2; replies `+CPIN: <code>` then `OK`, or `ERROR` / `+CME ERROR: <err>`, max 9 s]
+pub fn sim_status(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CPIN?\r"])
+}
+
+/// `AT+CREG?\r` - circuit-switched registration (voice and SMS), answer parsed by [`parse_creg`].
+/// [Checked: A76XX manual V1.12, 4.2.1; replies `+CREG: <n>,<stat>[,<lac>,<ci>]` then `OK`, max 9 s]
+pub fn cs_registration(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CREG?\r"])
+}
+
+/// `AT+CEREG?\r` - LTE (EPS) registration, answer parsed by [`parse_cereg`]. [Checked: A76XX
+/// manual V1.12, 5.2.2; replies `+CEREG: <n>,<stat>[,<tac>,<ci>]` then `OK`, max 9 s]
+pub fn eps_registration(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CEREG?\r"])
+}
+
+/// `AT+CSQ\r` - signal quality, answer parsed by [`parse_csq`]. [Checked: A76XX manual V1.12,
+/// 3.2.2; replies `+CSQ: <rssi>,<ber>` then `OK`, max 9 s]
+pub fn signal_quality(buf: &mut [u8]) -> Result<&[u8], ModemError> {
+    compose(buf, &[b"AT+CSQ\r"])
+}
+
 // ---------------------------------------------------------------------------------------------
 // Response parsers. Input: one received line (CR/LF/space around it is ignored).
 // ---------------------------------------------------------------------------------------------
@@ -363,6 +390,149 @@ pub fn parse_cmgs(line: &[u8]) -> Option<u16> {
 /// True if the received bytes are the SMS input prompt `>` (usually `"> "` without line end).
 pub fn is_sms_prompt(data: &[u8]) -> bool {
     data.trim_ascii() == b">"
+}
+
+/// SIM state from `+CPIN: <code>`. [Checked: A76XX manual V1.12, 6.2.2, list of `<code>` values]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimStatus {
+    /// `READY`: no password pending, the SIM can be used.
+    Ready,
+    /// `SIM PIN`
+    SimPin,
+    /// `SIM PUK`
+    SimPuk,
+    /// `PH-SIM PIN`
+    PhSimPin,
+    /// `SIM PIN2`
+    SimPin2,
+    /// `SIM PUK2`
+    SimPuk2,
+    /// `PH-NET PIN`
+    PhNetPin,
+    /// `SIM CRASH`: SIM initialisation failed or a serious SIM access error.
+    SimCrash,
+    /// Any other non-empty code (not in the manual's list).
+    Other,
+}
+
+/// Parse `+CPIN: <code>`. Returns `None` for any other line. A missing SIM is NOT a `+CPIN` line:
+/// the modem answers with an error result (see [`parse_final_result`]) [НЕ ПРОВЕРЕНО НА МОДЕМЕ].
+pub fn parse_cpin(line: &[u8]) -> Option<SimStatus> {
+    let code = line.trim_ascii().strip_prefix(b"+CPIN:")?.trim_ascii();
+    Some(match code {
+        b"" => return None,
+        b"READY" => SimStatus::Ready,
+        b"SIM PIN" => SimStatus::SimPin,
+        b"SIM PUK" => SimStatus::SimPuk,
+        b"PH-SIM PIN" => SimStatus::PhSimPin,
+        b"SIM PIN2" => SimStatus::SimPin2,
+        b"SIM PUK2" => SimStatus::SimPuk2,
+        b"PH-NET PIN" => SimStatus::PhNetPin,
+        b"SIM CRASH" => SimStatus::SimCrash,
+        _ => SimStatus::Other,
+    })
+}
+
+/// Registration `<stat>` of `+CREG` / `+CEREG`. [Checked: A76XX manual V1.12, 4.2.1 and 5.2.2]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegStatus {
+    /// 0: not registered and not searching.
+    NotSearching,
+    /// 1: registered, home network.
+    Home,
+    /// 2: not registered, searching (or trying to attach).
+    Searching,
+    /// 3: registration denied.
+    Denied,
+    /// 4: unknown (for LTE e.g. out of coverage).
+    Unknown,
+    /// 5: registered, roaming.
+    Roaming,
+    /// 6: registered for SMS only, home network (`+CEREG` marks it "not applicable").
+    SmsOnlyHome,
+    /// 7: registered for SMS only, roaming (`+CEREG` marks it "not applicable").
+    SmsOnlyRoaming,
+    /// 11: attached for emergency bearer services only.
+    EmergencyOnly,
+}
+
+/// Read response `<prefix> <n>,<stat>[,...]`: `<n>` must be 0..=2 and `<stat>` a listed value.
+/// Unsolicited codes (`<prefix> <stat>[,<lac>,<ci>]`) have no `<n>` and are rejected: the firmware
+/// keeps `<n>` = 0 (the default), so they should not appear at all.
+fn parse_registration(line: &[u8], prefix: &[u8]) -> Option<RegStatus> {
+    let mut fields = line
+        .trim_ascii()
+        .strip_prefix(prefix)?
+        .split(|c| *c == b',');
+    let n = parse_code(fields.next()?)?;
+    let stat = parse_code(fields.next()?)?;
+    if n > 2 {
+        return None;
+    }
+    Some(match stat {
+        0 => RegStatus::NotSearching,
+        1 => RegStatus::Home,
+        2 => RegStatus::Searching,
+        3 => RegStatus::Denied,
+        4 => RegStatus::Unknown,
+        5 => RegStatus::Roaming,
+        6 => RegStatus::SmsOnlyHome,
+        7 => RegStatus::SmsOnlyRoaming,
+        11 => RegStatus::EmergencyOnly,
+        _ => return None,
+    })
+}
+
+/// Parse the `AT+CREG?` answer `+CREG: <n>,<stat>[,<lac>,<ci>]`; `None` for any other line.
+pub fn parse_creg(line: &[u8]) -> Option<RegStatus> {
+    parse_registration(line, b"+CREG:")
+}
+
+/// Parse the `AT+CEREG?` answer `+CEREG: <n>,<stat>[,<tac>,<ci>]`; `None` for any other line.
+pub fn parse_cereg(line: &[u8]) -> Option<RegStatus> {
+    parse_registration(line, b"+CEREG:")
+}
+
+/// Raw `+CSQ` values. [Checked: A76XX manual V1.12, 3.2.2]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignalQuality {
+    /// 0..=31, or 99 = not known.
+    pub rssi: u8,
+    /// Bit error rate class 0..=7, or 99 = not known.
+    pub ber: u8,
+}
+
+impl SignalQuality {
+    /// Signal strength in dBm: `-113 + 2 * rssi`; `None` when not known. The ends are bounds:
+    /// 0 means -113 dBm or less, 31 means -51 dBm or more.
+    pub fn dbm(&self) -> Option<i16> {
+        match self.rssi {
+            0..=31 => Some(-113 + 2 * i16::from(self.rssi)),
+            _ => None,
+        }
+    }
+}
+
+/// Parse `+CSQ: <rssi>,<ber>` with exactly two fields in the documented ranges; `None` otherwise.
+pub fn parse_csq(line: &[u8]) -> Option<SignalQuality> {
+    let mut fields = line
+        .trim_ascii()
+        .strip_prefix(b"+CSQ:")?
+        .split(|c| *c == b',');
+    let rssi = parse_code(fields.next()?)?;
+    let ber = parse_code(fields.next()?)?;
+    if fields.next().is_some() {
+        return None;
+    }
+    let rssi_ok = rssi <= 31 || rssi == 99;
+    let ber_ok = ber <= 7 || ber == 99;
+    if !(rssi_ok && ber_ok) {
+        return None;
+    }
+    Some(SignalQuality {
+        rssi: u8::try_from(rssi).ok()?,
+        ber: u8::try_from(ber).ok()?,
+    })
 }
 
 /// A GNSS position in degrees * 1e7 (north and east positive).
@@ -555,8 +725,10 @@ pub fn build_alarm_sms<'a>(
 //   Pass the last fix to `EmergencySequence::new` and set `gnss_prewarmed`. Stop the firmware's
 //   own polling before `Event::Start`: there is one UART and the SMS dialogue must not be mixed
 //   with GNSS lines.
-// * During the countdown also check `AT+CPIN?`, `AT+CREG?`, `AT+CEREG?`, `AT+CSQ` and log them;
-//   send the SMS even if registration looks bad (manual 6.2.2, 4.2.1, 5.2.2, 3.2.2).
+// * During the countdown also check `AT+CPIN?`, `AT+CREG?`, `AT+CEREG?`, `AT+CSQ` and log them
+//   (`sim_status`/`parse_cpin`, `cs_registration`/`parse_creg`, `eps_registration`/`parse_cereg`,
+//   `signal_quality`/`parse_csq`); send the SMS even if registration looks bad (manual 6.2.2,
+//   4.2.1, 5.2.2, 3.2.2).
 // * `AT+CLCC=1` before dialling: an outgoing call with `<stat>` 0 (active) means it was answered
 //   (manual 7.2.6). `Outcome::call_placed` only means the modem accepted `ATD`.
 // Running GNSS during an SMS or a voice call is not forbidden by any document read, but it is NOT
@@ -1204,6 +1376,142 @@ mod tests {
         assert!(!is_sms_prompt(b">>"));
         assert!(!is_sms_prompt(b"OK"));
         assert!(!is_sms_prompt(b""));
+    }
+
+    // ---- health checks (lines follow the syntax and examples of manual V1.12) ----
+
+    #[test]
+    fn health_check_builders_produce_exact_bytes() {
+        let mut b = [0u8; 16];
+        assert_eq!(sim_status(&mut b).unwrap(), b"AT+CPIN?\r");
+        assert_eq!(cs_registration(&mut b).unwrap(), b"AT+CREG?\r");
+        assert_eq!(eps_registration(&mut b).unwrap(), b"AT+CEREG?\r");
+        assert_eq!(signal_quality(&mut b).unwrap(), b"AT+CSQ\r");
+        let mut short = [0u8; 6];
+        assert_eq!(signal_quality(&mut short), Err(ModemError::BufferTooSmall));
+    }
+
+    #[test]
+    fn cpin_codes_are_parsed() {
+        for (line, want) in [
+            (&b"+CPIN: READY\r\n"[..], SimStatus::Ready),
+            (b"+CPIN:READY", SimStatus::Ready),
+            (b"+CPIN: SIM PIN", SimStatus::SimPin),
+            (b"+CPIN: SIM PUK", SimStatus::SimPuk),
+            (b"+CPIN: PH-SIM PIN", SimStatus::PhSimPin),
+            (b"+CPIN: SIM PIN2", SimStatus::SimPin2),
+            (b"+CPIN: SIM PUK2", SimStatus::SimPuk2),
+            (b"+CPIN: PH-NET PIN", SimStatus::PhNetPin),
+            (b"+CPIN: SIM CRASH", SimStatus::SimCrash),
+            // not in the manual's list: reported, not guessed
+            (b"+CPIN: NOT READY", SimStatus::Other),
+            (b"+CPIN: READYX", SimStatus::Other),
+        ] {
+            assert_eq!(parse_cpin(line), Some(want), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn cpin_rejects_other_lines() {
+        // No SIM is reported as an error result, not as a +CPIN line.
+        for line in [
+            &b"+CPIN: "[..],
+            b"+CPIN:",
+            b"OK",
+            b"+CME ERROR: 10",
+            b"CPIN: READY",
+        ] {
+            assert_eq!(parse_cpin(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn registration_read_responses_are_parsed() {
+        use RegStatus as S;
+        for (stat, want) in [
+            (0, S::NotSearching),
+            (1, S::Home),
+            (2, S::Searching),
+            (3, S::Denied),
+            (4, S::Unknown),
+            (5, S::Roaming),
+            (6, S::SmsOnlyHome),
+            (7, S::SmsOnlyRoaming),
+            (11, S::EmergencyOnly),
+        ] {
+            let creg = format!("+CREG: 0,{stat}\r\n");
+            let cereg = format!("+CEREG: 0,{stat}\r\n");
+            assert_eq!(parse_creg(creg.as_bytes()), Some(want), "{creg}");
+            assert_eq!(parse_cereg(cereg.as_bytes()), Some(want), "{cereg}");
+        }
+        // <n>=2 adds location fields after <stat>
+        assert_eq!(
+            parse_creg(b"+CREG: 2,5,\"00C3\",\"1A2B\""),
+            Some(S::Roaming)
+        );
+        assert_eq!(
+            parse_cereg(b"+CEREG: 2,1,\"00C3\",\"0001A2B3\",7"),
+            Some(S::Home)
+        );
+        assert_eq!(parse_creg(b"+CREG:1,3"), Some(S::Denied));
+    }
+
+    #[test]
+    fn registration_rejects_other_lines() {
+        // Unsolicited forms (+CREG: <stat>[,<lac>,<ci>]) have no <n>: they are not read responses.
+        for line in [
+            &b"+CREG: 1"[..],
+            b"+CREG: 1,\"00C3\",\"1A2B\"",
+            b"+CREG: 0,8",
+            b"+CREG: 0,12",
+            b"+CREG: 3,1",
+            b"+CREG: 0,",
+            b"+CREG: ,1",
+            b"+CREG: x,1",
+            b"+CREG: 0,1x",
+            b"+CEREG: 0,1",
+            b"OK",
+        ] {
+            assert_eq!(parse_creg(line), None, "{line:?}");
+        }
+        assert_eq!(parse_cereg(b"+CREG: 0,1"), None);
+        assert_eq!(parse_cereg(b"+CEREG: 1"), None);
+    }
+
+    #[test]
+    fn csq_is_parsed_with_dbm() {
+        let q = parse_csq(b"+CSQ: 31,99\r\n").unwrap();
+        assert_eq!(q, SignalQuality { rssi: 31, ber: 99 });
+        assert_eq!(q.dbm(), Some(-51));
+        assert_eq!(parse_csq(b"+CSQ: 0,0").unwrap().dbm(), Some(-113));
+        assert_eq!(parse_csq(b"+CSQ: 2,7").unwrap().dbm(), Some(-109));
+        assert_eq!(parse_csq(b"+CSQ: 30,3").unwrap().dbm(), Some(-53));
+        assert_eq!(parse_csq(b"+CSQ: 99,99").unwrap().dbm(), None);
+        // the fields are public, so dbm() must not trust them
+        assert_eq!(SignalQuality { rssi: 32, ber: 0 }.dbm(), None);
+        assert_eq!(SignalQuality { rssi: 98, ber: 0 }.dbm(), None);
+        assert_eq!(
+            parse_csq(b"+CSQ:15,99"),
+            Some(SignalQuality { rssi: 15, ber: 99 })
+        );
+    }
+
+    #[test]
+    fn csq_rejects_out_of_range_and_other_lines() {
+        for line in [
+            &b"+CSQ: 32,99"[..],
+            b"+CSQ: 98,0",
+            b"+CSQ: 100,0",
+            b"+CSQ: 20,8",
+            b"+CSQ: 20,98",
+            b"+CSQ: 20",
+            b"+CSQ: 20,1,1",
+            b"+CSQ: ,",
+            b"+CSQ: (0-31,99),(0-7,99)",
+            b"OK",
+        ] {
+            assert_eq!(parse_csq(line), None, "{line:?}");
+        }
     }
 
     // ---- GNSS ----
