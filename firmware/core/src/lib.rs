@@ -5,6 +5,7 @@
 
 pub mod alarm;
 pub mod imu;
+pub mod incident;
 pub mod modem;
 pub mod power;
 pub mod proto;
