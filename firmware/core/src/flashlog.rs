@@ -17,6 +17,7 @@
 use crate::journal::{
     RECORD_LEN, ReadError, Record, SENT_MARK, SENT_OFFSET, TIME_OFFSET, time_mark,
 };
+use crate::modem::MIN_PLAUSIBLE_UNIX_S;
 use crate::proto::Packet;
 
 /// A flash region. Offsets are relative to its start.
@@ -28,6 +29,8 @@ pub trait Flash {
     fn sectors(&self) -> usize;
     fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), Self::Error>;
     /// Write `data`. Flash can only turn 1 bits into 0; the caller writes only erased bytes.
+    /// Must accept any length at any offset: marks are 1 and 8 bytes at unaligned offsets.
+    /// [NOT VERIFIED] Plain ESP-IDF partitions allow this; encrypted ones need 16-byte writes.
     fn write(&mut self, offset: usize, data: &[u8]) -> Result<(), Self::Error>;
     /// Set every byte of sector `index` to 0xFF.
     fn erase(&mut self, index: usize) -> Result<(), Self::Error>;
@@ -43,6 +46,10 @@ pub enum Error<E> {
     NotFound,
     /// The mark is already written (or a write of it was cut short); flash cannot rewrite it.
     AlreadySet,
+    /// `set_time` on a record already sent: decision 34 forbids a corrected second packet.
+    AlreadySent,
+    /// `set_time` with a time before 2026 or 0xFFFFFFFF: it would spend the one write.
+    BadTime,
     /// Every slot is corrupt: nowhere to write. Should not happen outside of broken flash.
     Full,
 }
@@ -60,6 +67,16 @@ pub struct Cursor {
     left: usize,
 }
 
+/// The journal.
+///
+/// Order for the firmware when an event leaves (decision 34, one event is sent once):
+/// 1. if the time was found, [`set_time`](Self::set_time) first;
+/// 2. send [`Record::packet_to_send`] over BLE;
+/// 3. [`mark_sent`](Self::mark_sent).
+///
+/// A power cut between 2 and 3 resends the same bytes, which the app drops as a duplicate
+/// (decision 14). Sending first and storing the time later could, after a cut, send the event
+/// again with a different timestamp, and the app would show two events.
 pub struct FlashLog<F: Flash> {
     flash: F,
     per_sector: usize,
@@ -67,6 +84,7 @@ pub struct FlashLog<F: Flash> {
     /// Slot for the next record.
     head: usize,
     next_seq: u32,
+    next_boot: u16,
 }
 
 impl<F: Flash> FlashLog<F> {
@@ -82,18 +100,20 @@ impl<F: Flash> FlashLog<F> {
             flash,
             head: 0,
             next_seq: 0,
+            next_boot: 0,
         };
-        let mut newest: Option<(usize, u32)> = None;
+        let mut newest: Option<(usize, Record)> = None;
         for slot in 0..log.slots {
             if let Ok(r) = log.read_slot(slot)?
-                && newest.is_none_or(|(_, seq)| r.seq > seq)
+                && newest.is_none_or(|(_, n)| r.seq > n.seq)
             {
-                newest = Some((slot, r.seq));
+                newest = Some((slot, r));
             }
         }
-        if let Some((slot, seq)) = newest {
+        if let Some((slot, r)) = newest {
             log.head = (slot + 1) % log.slots;
-            log.next_seq = seq + 1;
+            log.next_seq = r.seq + 1;
+            log.next_boot = r.boot.wrapping_add(1);
         }
         Ok(log)
     }
@@ -157,6 +177,11 @@ impl<F: Flash> FlashLog<F> {
         self.slots
     }
 
+    /// Boot number for this power-on: one more than in the newest record, 0 on an empty journal.
+    pub fn next_boot(&self) -> u16 {
+        self.next_boot
+    }
+
     /// Sequence number the next record will get.
     pub fn next_seq(&self) -> u32 {
         self.next_seq
@@ -171,10 +196,12 @@ impl<F: Flash> FlashLog<F> {
     ) -> Result<u32, Error<F::Error>> {
         for _ in 0..self.slots {
             let slot = self.head;
-            self.head = (slot + 1) % self.slots;
+            // Move head only after the erase worked, so a failed erase is retried on the same
+            // sector instead of skipping it.
             if slot.is_multiple_of(self.per_sector) {
                 self.prepare_sector(slot)?;
             }
+            self.head = (slot + 1) % self.slots;
             // A slot cut by a power loss stays unused until its sector is erased.
             if self.read_slot(slot)? != Err(ReadError::Erased) {
                 continue;
@@ -196,6 +223,12 @@ impl<F: Flash> FlashLog<F> {
 
     /// Store the backfilled time of a record (decisions 30 and 34).
     pub fn set_time(&mut self, seq: u32, unix_s: u32) -> Result<(), Error<F::Error>> {
+        if unix_s < MIN_PLAUSIBLE_UNIX_S || unix_s == u32::MAX {
+            return Err(Error::BadTime);
+        }
+        if self.find(seq)?.sent {
+            return Err(Error::AlreadySent);
+        }
         self.write_mark(seq, TIME_OFFSET, &time_mark(unix_s))
     }
 
@@ -419,11 +452,11 @@ mod tests {
     fn marks_cannot_be_written_twice() {
         let mut log = FlashLog::open(RamFlash::new(3)).unwrap();
         log.append(1, 0, pkt(0)).unwrap();
-        log.mark_sent(0).unwrap();
-        assert_eq!(log.mark_sent(0), Err(Error::AlreadySet));
         log.set_time(0, UNIX).unwrap();
         assert_eq!(log.set_time(0, UNIX + 1), Err(Error::AlreadySet));
         assert_eq!(log.find(0).unwrap().unix_s, Some(UNIX));
+        log.mark_sent(0).unwrap();
+        assert_eq!(log.mark_sent(0), Err(Error::AlreadySet));
     }
 
     #[test]
@@ -452,6 +485,9 @@ mod tests {
 
     #[test]
     fn power_cut_during_append() {
+        // A cut after byte 35 leaves a complete record only because the high CRC byte is not
+        // 0xFF for this data; check that the assumption holds.
+        assert_ne!(Record::new(1, 2, 2, pkt(2)).encode()[SENT_OFFSET - 1], 0xFF);
         for cut in 0..RECORD_LEN {
             let mut log = FlashLog::open(RamFlash::new(3)).unwrap();
             log.append(1, 0, pkt(0)).unwrap();
@@ -516,6 +552,57 @@ mod tests {
         // Half a time is no time, and it cannot be written again.
         assert_eq!(log.find(0).unwrap().unix_s, None);
         assert_eq!(log.set_time(0, UNIX), Err(Error::AlreadySet));
+    }
+
+    #[test]
+    fn failed_erase_is_retried_on_the_same_sector() {
+        // The erase fails once without a reboot; the next append must retry sector 0,
+        // not skip it and erase the newer sector 1 (review finding, 2026-12-17).
+        let mut log = FlashLog::open(RamFlash::new(2)).unwrap();
+        for i in 0..6 {
+            log.append(1, i, pkt(i)).unwrap();
+        }
+        log.flash.budget = Some(0);
+        assert_eq!(log.append(1, 6, pkt(6)), Err(Error::Flash(PowerCut)));
+        log.flash.budget = None;
+        let seq = log.append(1, 6, pkt(6)).unwrap();
+        assert_eq!(seqs(&mut log), [3, 4, 5, seq]);
+    }
+
+    #[test]
+    fn set_time_rejects_implausible_time() {
+        let mut log = FlashLog::open(RamFlash::new(3)).unwrap();
+        log.append(1, 0, pkt(0)).unwrap();
+        for bad in [0, 5, MIN_PLAUSIBLE_UNIX_S - 1, u32::MAX] {
+            assert_eq!(log.set_time(0, bad), Err(Error::BadTime), "{bad}");
+        }
+        // Nothing was spent: a good time still goes in.
+        log.set_time(0, UNIX).unwrap();
+        assert_eq!(log.find(0).unwrap().unix_s, Some(UNIX));
+    }
+
+    #[test]
+    fn no_time_after_sent() {
+        // Decision 34: once sent, the event is never sent again with a corrected time.
+        let mut log = FlashLog::open(RamFlash::new(3)).unwrap();
+        log.append(1, 0, pkt(0)).unwrap();
+        log.mark_sent(0).unwrap();
+        assert_eq!(log.set_time(0, UNIX), Err(Error::AlreadySent));
+        assert_eq!(log.find(0).unwrap().unix_s, None);
+    }
+
+    #[test]
+    fn next_boot_follows_the_newest_record() {
+        let mut log = FlashLog::open(RamFlash::new(2)).unwrap();
+        assert_eq!(log.next_boot(), 0);
+        log.append(0, 0, pkt(0)).unwrap();
+        let mut log = reopen(log);
+        assert_eq!(log.next_boot(), 1);
+        log.append(1, 0, pkt(1)).unwrap();
+        log.append(1, 5, pkt(2)).unwrap();
+        // A boot without events does not move the number on: nothing carries the old one.
+        let log = reopen(reopen(log));
+        assert_eq!(log.next_boot(), 2);
     }
 
     #[test]

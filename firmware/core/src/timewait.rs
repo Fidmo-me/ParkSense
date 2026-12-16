@@ -59,7 +59,8 @@ impl<const N: usize> TimeWait<N> {
     }
 
     /// Add an event. `event_s`: uptime of the event; `ready_s`: uptime when its record was
-    /// complete (end of the alarm or of the freezing episode).
+    /// complete (end of the alarm or of the freezing episode). `ready_s` is not before `event_s`, and for
+    /// a packet without time `event_s` is the uptime in its `timestamp_s`.
     ///
     /// A packet that already has a real time does not wait: it is handed back as `Err`, and so
     /// is any packet when every slot is taken. The caller sends an `Err` packet as it is, so a
@@ -84,6 +85,11 @@ impl<const N: usize> TimeWait<N> {
     ///
     /// With a plausible `unix_now` every waiting event is backfilled and leaves. Without it
     /// only events past their deadline leave, with the uptime as timestamp.
+    ///
+    /// Call it in a loop until it returns `None`: one call releases one event. Read `now_s` and
+    /// `unix_now` at the same moment; a cached unix time with a fresh uptime shifts every
+    /// backfilled time back by the cache age. `event_s` after `now_s` (a caller bug) gives
+    /// `unix_now` itself rather than a time in the future.
     pub fn pop_ready(&mut self, now_s: u32, unix_now: Option<u32>) -> Option<Packet> {
         let unix_now = unix_now.filter(|&t| t >= MIN_PLAUSIBLE_UNIX_S);
         let i = self.oldest(|e| unix_now.is_some() || now_s >= e.deadline_s)?;

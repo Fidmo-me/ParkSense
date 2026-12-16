@@ -3,7 +3,7 @@ name = "parksense-wearable"
 version = "0.1.0"
 edition = "2021"
 resolver = "2"
-rust-version = "1.82"
+rust-version = "1.88"
 description = "ParkSense wearable belt module firmware (ESP32-S3, ESP-IDF std)"
 
 # Own workspace: this crate uses the Xtensa toolchain and must not be part of

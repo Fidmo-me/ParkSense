@@ -30,7 +30,8 @@
 use crate::modem::MIN_PLAUSIBLE_UNIX_S;
 use crate::proto::{PACKET_LEN, Packet, crc16_ccitt_false};
 
-/// Record length in bytes (a multiple of 4 for flash writes).
+/// Record length in bytes. Later marks are 1- and 8-byte writes at offsets 36 and 40, so the
+/// flash must allow byte-granular writes (see `flashlog::Flash`).
 pub const RECORD_LEN: usize = 48;
 /// First byte of every written record.
 pub const MAGIC: u8 = 0x5A;
@@ -260,6 +261,8 @@ mod tests {
 
     #[test]
     fn write_cut_short_is_corrupt() {
+        // A cut at byte 35 is complete if the high CRC byte is 0xFF; not the case here.
+        assert_ne!(rec().encode()[CRC_OFFSET + 1], 0xFF);
         // Power lost after the first n bytes: the rest stays erased.
         let b = rec().encode();
         for n in 1..CRC_OFFSET + 2 {
