@@ -14,7 +14,7 @@ cd app
 node --test          # то же, что: npm test
 ```
 
-Результат прогона 16.12.2026: 6 файлов с тестами (proto, store, trends, export, simulator, chart_format), 64 теста, 64 проходят, 0 падений.
+Результат прогона 16.12.2026: 6 файлов с тестами (proto, store, trends, export, simulator, chart_format), 67 тестов, 67 проходят, 0 падений.
 `node --test` сам находит `test/*.test.ts`. Node печатает ExperimentalWarning про стирание типов только при сборке.
 
 ## Сборка и запуск в браузере

@@ -1,7 +1,7 @@
 // AI-DRAFT: review and understand before use (rule A3.3).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { escapeXml, lineChartSvg } from "../src/chart.ts";
+import { chartFigure, escapeXml, lineChartSvg } from "../src/chart.ts";
 import { formatCoords, packetDetails, packetTitle, recordTime, untimedNote } from "../src/format.ts";
 import { PacketType } from "../src/proto.ts";
 import type { Packet } from "../src/proto.ts";
@@ -16,16 +16,40 @@ test("lineChartSvg: empty data shows 'нет данных'", () => {
   assert.ok(!svg.includes("<polyline"));
 });
 
-test("lineChartSvg: title is escaped (no markup injection)", () => {
-  const svg = lineChartSvg({ title: "<script>", unit: "u", points: [{ label: "a", value: 1 }] });
-  assert.ok(!svg.includes("<script>"));
-  assert.ok(svg.includes("&lt;script&gt;"));
+test("chartFigure: title is escaped (no markup injection)", () => {
+  const html = chartFigure({ title: "<script>", unit: "u", points: [{ label: "a", value: 1 }] });
+  assert.ok(!html.includes("<script>"));
+  assert.ok(html.includes("&lt;script&gt;"));
+});
+
+test("chartFigure: the title is a caption that can wrap, not SVG text that gets cut off", () => {
+  const spec = { title: "A long title", unit: "u", points: [{ label: "a", value: 1 }] };
+  assert.ok(chartFigure(spec).startsWith("<figure><figcaption>A long title, u</figcaption><svg "));
+  assert.ok(!lineChartSvg(spec).includes(">A long title"));
+});
+
+/** The two numbers on the value axis, top first. */
+function axisRange(values: number[]): string[] {
+  const svg = lineChartSvg({ title: "T", unit: "u", points: values.map((value) => ({ label: "a", value })) });
+  return [...svg.matchAll(/text-anchor="end" fill="currentColor">(-?[\d.]+)</g)].map((m) => m[1]!);
+}
+
+test("lineChartSvg: equal values get an axis that does not go below zero", () => {
+  assert.deepEqual(axisRange([0, 0, 0]), ["1", "0"]);
+  assert.deepEqual(axisRange([0.5]), ["1.5", "0"]); // half a second of freezing
+  assert.deepEqual(axisRange([3, 3]), ["4", "2"]);
+  assert.deepEqual(axisRange([-5, -5]), ["-4", "-6"]); // negative data keeps its range
+});
+
+test("lineChartSvg: all zeros are drawn on the bottom line", () => {
+  const svg = lineChartSvg({ title: "T", unit: "u", width: 100, height: 100, points: [{ label: "a", value: 0 }, { label: "b", value: 0 }] });
+  assert.ok(svg.includes('points="44,78 92,78"'), svg);
 });
 
 test("lineChartSvg: maps min/max to bottom/top; 2 points give one polyline", () => {
-  // width 100, height 100, pad l=44 r=8 t=22 b=22 -> x from 44 to 92, y from 22 (max) to 78 (min)
+  // width 100, height 100, pad l=44 r=8 t=8 b=22 -> x from 44 to 92, y from 8 (max) to 78 (min)
   const svg = lineChartSvg({ title: "T", unit: "u", width: 100, height: 100, points: [{ label: "a", value: 10 }, { label: "b", value: 20 }] });
-  assert.ok(svg.includes('points="44,78 92,22"'), svg);
+  assert.ok(svg.includes('points="44,78 92,8"'), svg);
 });
 
 test("lineChartSvg: null breaks the line, a single point is a circle", () => {

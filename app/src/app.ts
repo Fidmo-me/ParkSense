@@ -6,7 +6,7 @@
 //  - simulation mode: SYNTHETIC records live only in a throw-away MemoryStore and are never saved.
 import { connectBle, isWebBluetoothAvailable } from "./ble.ts";
 import type { BleConnection } from "./ble.ts";
-import { lineChartSvg } from "./chart.ts";
+import { chartFigure } from "./chart.ts";
 import { toCsv } from "./export.ts";
 import { packetDetails, packetTitle, recordTime, untimedNote } from "./format.ts";
 import { PacketType, decode } from "./proto.ts";
@@ -74,7 +74,7 @@ async function render(): Promise<void> {
     { title: "Срабатывания детектора падений за день (с отменёнными)", unit: "шт.", get: (a: (typeof agg)[number]) => a.falls },
   ];
   $("charts").innerHTML = charts
-    .map((c) => `<figure>${lineChartSvg({ title: c.title, unit: c.unit, points: agg.map((a) => ({ label: a.day.slice(5), value: c.get(a) })) })}</figure>`)
+    .map((c) => chartFigure({ title: c.title, unit: c.unit, points: agg.map((a) => ({ label: a.day.slice(5), value: c.get(a) })) }))
     .join("");
   const note = untimedNote(packets);
   $("untimed").hidden = note === "";
