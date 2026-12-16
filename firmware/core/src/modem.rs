@@ -707,6 +707,9 @@ pub fn build_alarm_sms<'a>(
     ascii_str(bytes)
 }
 
+/// Suggested text for [`SmsKind::AllClear`]: letters, digits and `. , :` only, like the alarm SMS.
+pub const ALL_CLEAR_SMS: &str = "ParkSense: the user pressed the OK button. Alarm cancelled.";
+
 // ---------------------------------------------------------------------------------------------
 // Emergency sequence state machine
 // ---------------------------------------------------------------------------------------------
@@ -719,12 +722,13 @@ pub fn build_alarm_sms<'a>(
 // sibling A7672X series, Hardware Design V1.04, table 37; NOT VERIFIED for the A7670E), and
 // indoors there may be no fix at all, so the SMS could leave minutes after the countdown.
 //
+// GNSS is switched on only after the countdown expired (team decision 27, 2026-12-16, following
+// docs/safety.md section 5): no pre-warming during the countdown, so a cancelled fall never turns
+// GNSS on. Create the machine with `known_fix = None` and `gnss_prewarmed = false` (the default);
+// the position then follows in the second SMS. Switch GNSS off (`gnss_power(false)`) once the
+// machine has finished: it never does that itself.
+//
 // What the firmware (not this machine) should do, recommended:
-// * When the 30 s countdown STARTS (fall detected, not yet confirmed): send `gnss_power(true)` and
-//   poll `gnss_query` every few seconds, keeping the last fix. On cancel switch GNSS off again.
-//   Pass the last fix to `EmergencySequence::new` and set `gnss_prewarmed`. Stop the firmware's
-//   own polling before `Event::Start`: there is one UART and the SMS dialogue must not be mixed
-//   with GNSS lines.
 // * During the countdown also check `AT+CPIN?`, `AT+CREG?`, `AT+CEREG?`, `AT+CSQ` and log them
 //   (`sim_status`/`parse_cpin`, `cs_registration`/`parse_creg`, `eps_registration`/`parse_cereg`,
 //   `signal_quality`/`parse_csq`); send the SMS even if registration looks bad (manual 6.2.2,
@@ -742,6 +746,8 @@ pub enum SmsKind {
     Alarm,
     /// Follow-up SMS with the position; [`EmergencySequence::position`] is always `Some` here.
     Position,
+    /// The user pressed "I'm OK" after the countdown (decision 25), e.g. [`ALL_CLEAR_SMS`].
+    AllClear,
 }
 
 /// Which command the caller must send for an [`Action::Send`].
@@ -778,6 +784,7 @@ pub struct SequenceConfig {
     /// Timeout for the `ATD` result (TinyGSM waits 60 s).
     pub call_timeout_ms: u32,
     /// The caller already switched GNSS on when the countdown started; skip [`Command::GnssPowerOn`].
+    /// Keep `false`: decision 27 forbids GNSS before the countdown expired.
     pub gnss_prewarmed: bool,
     /// Pause between GNSS queries after the call, while waiting for a fix for the follow-up SMS.
     pub followup_poll_interval_ms: u32,
@@ -822,6 +829,12 @@ pub enum Event {
     Timeout,
     /// The delay requested by the last [`Action::Wait`] elapsed.
     DelayElapsed,
+    /// The user pressed "I'm OK" after the countdown (decision 25). A command in flight is
+    /// finished first; then the call is hung up (if one was dialled) and, if the alarm SMS may
+    /// have reached the relative, an all-clear SMS follows. Also accepted after `Finished`,
+    /// because the machine never hangs up a placed call by itself. Ignored before `Start`
+    /// (the countdown in `alarm.rs` owns the button then) and after a first cancel.
+    UserCancel,
 }
 
 /// Final result of the sequence.
@@ -838,6 +851,10 @@ pub struct Outcome {
     pub sms_ref: Option<u16>,
     /// The follow-up SMS with the position was confirmed by the modem.
     pub followup_sms_sent: bool,
+    /// The user pressed "I'm OK" after the countdown ([`Event::UserCancel`]).
+    pub user_cancelled: bool,
+    /// The all-clear SMS was confirmed by the modem.
+    pub all_clear_sms_sent: bool,
 }
 
 /// What the caller must do next.
@@ -890,6 +907,7 @@ pub enum State {
 
 /// Emergency sequence: alarm SMS (with the position if already known) -> GNSS on -> call ->
 /// poll GNSS -> follow-up SMS with the position. Each step runs even if the previous one failed.
+/// [`Event::UserCancel`] switches to the cancel steps: hang up, then the all-clear SMS.
 #[derive(Debug, Clone, Copy)]
 pub struct EmergencySequence {
     cfg: SequenceConfig,
@@ -904,11 +922,20 @@ pub struct EmergencySequence {
     sms_sent: bool,
     followup_sms_sent: bool,
     call_placed: bool,
+    /// `ATD` was sent at least once: a call may exist even if its result never came.
+    dial_attempted: bool,
+    /// The alarm SMS body was handed to the modem at least once: it may have left.
+    alarm_body_sent: bool,
+    /// [`Event::UserCancel`] was received.
+    cancel_requested: bool,
+    /// The cancel steps (hang up, all-clear SMS) are running or done.
+    cancelling: bool,
+    all_clear_sms_sent: bool,
 }
 
 impl EmergencySequence {
-    /// New machine in `Idle`. `known_fix`: the last position obtained while the countdown ran
-    /// (GNSS pre-warmed by the caller), or `None`.
+    /// New machine in `Idle`. `known_fix`: a position the caller already has, or `None`. With
+    /// decision 27 (no GNSS during the countdown) it is normally `None`.
     pub fn new(cfg: SequenceConfig, known_fix: Option<Position>) -> Self {
         Self {
             cfg,
@@ -923,6 +950,11 @@ impl EmergencySequence {
             sms_sent: false,
             followup_sms_sent: false,
             call_placed: false,
+            dial_attempted: false,
+            alarm_body_sent: false,
+            cancel_requested: false,
+            cancelling: false,
+            all_clear_sms_sent: false,
         }
     }
 
@@ -971,6 +1003,7 @@ impl EmergencySequence {
         match self.sms_kind {
             SmsKind::Alarm => self.sms_sent = true,
             SmsKind::Position => self.followup_sms_sent = true,
+            SmsKind::AllClear => self.all_clear_sms_sent = true,
         }
         self.after_sms()
     }
@@ -989,7 +1022,7 @@ impl EmergencySequence {
                     self.go_dial()
                 }
             }
-            SmsKind::Position => self.finish(),
+            SmsKind::Position | SmsKind::AllClear => self.finish(),
         }
     }
 
@@ -997,7 +1030,71 @@ impl EmergencySequence {
         if self.call_attempts >= self.cfg.call_max_attempts {
             return self.after_call();
         }
+        self.dial()
+    }
+
+    fn dial(&mut self) -> Action {
+        self.dial_attempted = true;
         self.send(State::Dialing, Command::Dial, self.cfg.call_timeout_ms)
+    }
+
+    /// Start the cancel steps: hang up if a call may exist, then the all-clear SMS.
+    fn begin_cancel(&mut self) -> Action {
+        self.cancelling = true;
+        if self.dial_attempted {
+            self.send(State::HangingUp, Command::Hangup, self.cfg.cmd_timeout_ms)
+        } else {
+            self.after_hangup()
+        }
+    }
+
+    /// The relative gets the all-clear only if the alarm SMS may have reached them.
+    fn after_hangup(&mut self) -> Action {
+        if self.alarm_body_sent {
+            self.start_sms(SmsKind::AllClear)
+        } else {
+            self.finish()
+        }
+    }
+
+    /// After [`Event::UserCancel`], the result of the command that was in flight leads to the
+    /// cancel steps instead of the next alert step. `None` = handle the event as usual.
+    fn divert_to_cancel(&mut self, event: Event) -> Option<Action> {
+        use Event as E;
+        use FinalResult as R;
+        use State as S;
+        match (self.state, event) {
+            // The modem waits for body text (or may): leave input mode with ESC, never send it.
+            (S::SmsAwaitPrompt, E::Prompt | E::Timeout) => Some(self.send(
+                S::SmsCancelling,
+                Command::SmsCancel,
+                self.cfg.cmd_timeout_ms,
+            )),
+            (S::SmsAwaitResult, E::Final(R::Ok)) => {
+                match self.sms_kind {
+                    SmsKind::Alarm => self.sms_sent = true,
+                    SmsKind::Position => self.followup_sms_sent = true,
+                    SmsKind::AllClear => {}
+                }
+                Some(self.begin_cancel())
+            }
+            (S::Dialing, E::Final(R::Ok)) => {
+                self.call_placed = true;
+                Some(self.begin_cancel())
+            }
+            (
+                S::SmsTextMode
+                | S::SmsAwaitPrompt
+                | S::SmsAwaitResult
+                | S::SmsCancelling
+                | S::GnssPowering
+                | S::HangingUp
+                | S::Dialing
+                | S::GnssQuerying,
+                E::Final(_) | E::Timeout,
+            ) => Some(self.begin_cancel()),
+            _ => None,
+        }
     }
 
     fn call_failed(&mut self) -> Action {
@@ -1039,6 +1136,8 @@ impl EmergencySequence {
             position: self.fix,
             sms_ref: self.sms_ref,
             followup_sms_sent: self.followup_sms_sent,
+            user_cancelled: self.cancel_requested,
+            all_clear_sms_sent: self.all_clear_sms_sent,
         })
     }
 
@@ -1048,6 +1147,23 @@ impl EmergencySequence {
         use Event as E;
         use FinalResult as R;
         use State as S;
+        if event == E::UserCancel {
+            if self.state == S::Idle || self.cancel_requested {
+                return Action::None;
+            }
+            self.cancel_requested = true;
+            // Nothing in flight: start the cancel steps now. Otherwise wait for the result.
+            return match self.state {
+                S::GnssDelay | S::Finished => self.begin_cancel(),
+                _ => Action::None,
+            };
+        }
+        if self.cancel_requested
+            && !self.cancelling
+            && let Some(action) = self.divert_to_cancel(event)
+        {
+            return action;
+        }
         match (self.state, event) {
             (S::Idle, E::Start) => self.start_sms(SmsKind::Alarm),
             (S::SmsTextMode, E::Final(R::Ok)) => self.send(
@@ -1056,11 +1172,16 @@ impl EmergencySequence {
                 self.cfg.cmd_timeout_ms,
             ),
             (S::SmsTextMode, E::Final(_) | E::Timeout) => self.sms_failed(),
-            (S::SmsAwaitPrompt, E::Prompt) => self.send(
-                S::SmsAwaitResult,
-                Command::SmsBody(self.sms_kind),
-                self.cfg.sms_timeout_ms,
-            ),
+            (S::SmsAwaitPrompt, E::Prompt) => {
+                if self.sms_kind == SmsKind::Alarm {
+                    self.alarm_body_sent = true;
+                }
+                self.send(
+                    S::SmsAwaitResult,
+                    Command::SmsBody(self.sms_kind),
+                    self.cfg.sms_timeout_ms,
+                )
+            }
             (S::SmsAwaitPrompt, E::Final(_)) => self.sms_failed(),
             (S::SmsAwaitPrompt, E::Timeout) => self.send(
                 S::SmsCancelling,
@@ -1079,7 +1200,11 @@ impl EmergencySequence {
             // Even if power-on failed, GNSS may already be on: the queries after the call decide.
             (S::GnssPowering, E::Final(_) | E::Timeout) => self.go_dial(),
             (S::HangingUp, E::Final(_) | E::Timeout) => {
-                self.send(S::Dialing, Command::Dial, self.cfg.call_timeout_ms)
+                if self.cancelling {
+                    self.after_hangup()
+                } else {
+                    self.dial()
+                }
             }
             (S::Dialing, E::Final(R::Ok)) => {
                 self.call_placed = true;
@@ -1799,6 +1924,8 @@ mod tests {
                 position: Some(fix()),
                 sms_ref: Some(42),
                 followup_sms_sent: false,
+                user_cancelled: false,
+                all_clear_sms_sent: false,
             })
         );
         assert_eq!(s.state(), State::Finished);
@@ -1861,6 +1988,8 @@ mod tests {
                 position: Some(fix()),
                 sms_ref: None,
                 followup_sms_sent: true,
+                user_cancelled: false,
+                all_clear_sms_sent: false,
             })
         );
     }
@@ -1891,6 +2020,8 @@ mod tests {
                 position: None,
                 sms_ref: None,
                 followup_sms_sent: false,
+                user_cancelled: false,
+                all_clear_sms_sent: false,
             })
         );
     }
@@ -1979,6 +2110,8 @@ mod tests {
                 position: Some(fix()),
                 sms_ref: None,
                 followup_sms_sent: true,
+                user_cancelled: false,
+                all_clear_sms_sent: false,
             })
         );
     }
@@ -2049,6 +2182,8 @@ mod tests {
                 position: None,
                 sms_ref: None,
                 followup_sms_sent: false,
+                user_cancelled: false,
+                all_clear_sms_sent: false,
             })
         );
     }
@@ -2091,6 +2226,248 @@ mod tests {
         assert_eq!(s.handle(Event::Start), Action::None);
         // a delay event while a command is in flight does nothing
         assert_eq!(s.handle(Event::DelayElapsed), Action::None);
+    }
+
+    // ---- "I'm OK" after the countdown (decision 25) ----
+
+    fn outcome() -> Outcome {
+        Outcome {
+            sms_sent: false,
+            call_placed: false,
+            position: None,
+            sms_ref: None,
+            followup_sms_sent: false,
+            user_cancelled: false,
+            all_clear_sms_sent: false,
+        }
+    }
+
+    /// Feed the all-clear SMS dialogue from text mode on, all answers OK.
+    fn all_clear_sms_ok(s: &mut EmergencySequence, cfg: SequenceConfig) -> Action {
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::SmsBegin, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Prompt),
+            send(Command::SmsBody(SmsKind::AllClear), cfg.sms_timeout_ms)
+        );
+        s.handle(Event::Final(FinalResult::Ok))
+    }
+
+    #[test]
+    fn all_clear_text_is_a_valid_sms() {
+        let t = SmsText::new(ALL_CLEAR_SMS).unwrap();
+        assert!(t.as_str().len() <= MAX_SMS_LEN);
+    }
+
+    #[test]
+    fn cancel_during_the_call_hangs_up_and_sends_all_clear() {
+        let cfg = SequenceConfig::default();
+        let mut s = EmergencySequence::new(cfg, None);
+        s.handle(Event::Start);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Prompt);
+        s.handle(Event::Final(FinalResult::Ok)); // alarm SMS ok -> GNSS on
+        s.handle(Event::Final(FinalResult::Ok)); // GNSS on -> dial
+        assert_eq!(s.state(), State::Dialing);
+        // the button while ATD is in flight: wait for its result first
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::Hangup, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            all_clear_sms_ok(&mut s, cfg),
+            Action::Finished(Outcome {
+                sms_sent: true,
+                call_placed: true,
+                user_cancelled: true,
+                all_clear_sms_sent: true,
+                ..outcome()
+            })
+        );
+        // no GNSS polling and no position SMS after the cancel; a second press does nothing
+        assert_eq!(s.state(), State::Finished);
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+    }
+
+    #[test]
+    fn cancel_before_the_alarm_body_left_sends_nothing() {
+        let cfg = SequenceConfig::default();
+        let mut s = EmergencySequence::new(cfg, None);
+        run_to_sms(&mut s);
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            Action::Finished(Outcome {
+                user_cancelled: true,
+                ..outcome()
+            })
+        );
+    }
+
+    #[test]
+    fn cancel_while_waiting_for_the_prompt_escapes_first() {
+        let cfg = SequenceConfig::default();
+        let mut s = EmergencySequence::new(cfg, None);
+        run_to_sms(&mut s);
+        s.handle(Event::Final(FinalResult::Ok)); // awaiting the prompt
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+        // the modem now expects body text: leave input mode with ESC, never send the alarm body
+        assert_eq!(
+            s.handle(Event::Prompt),
+            send(Command::SmsCancel, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            Action::Finished(Outcome {
+                user_cancelled: true,
+                ..outcome()
+            })
+        );
+    }
+
+    #[test]
+    fn cancel_after_a_body_timeout_still_sends_all_clear_with_retries() {
+        let cfg = SequenceConfig::default(); // 2 SMS attempts
+        let mut s = EmergencySequence::new(cfg, None);
+        run_to_sms(&mut s);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Prompt); // alarm body handed to the modem
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+        // no confirmation, but the body may have left: the relative must get the all-clear
+        assert_eq!(
+            s.handle(Event::Timeout),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        // first all-clear attempt fails, the second one goes out
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Error)),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            all_clear_sms_ok(&mut s, cfg),
+            Action::Finished(Outcome {
+                user_cancelled: true,
+                all_clear_sms_sent: true,
+                ..outcome()
+            })
+        );
+    }
+
+    #[test]
+    fn all_clear_gives_up_after_max_attempts() {
+        let cfg = SequenceConfig {
+            sms_max_attempts: 1,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg, None);
+        run_to_sms(&mut s);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Prompt);
+        s.handle(Event::UserCancel);
+        s.handle(Event::Final(FinalResult::Ok)); // alarm SMS confirmed -> all-clear
+        assert_eq!(s.state(), State::SmsTextMode);
+        assert_eq!(
+            s.handle(Event::Timeout),
+            Action::Finished(Outcome {
+                sms_sent: true,
+                user_cancelled: true,
+                ..outcome()
+            })
+        );
+    }
+
+    #[test]
+    fn cancel_between_gnss_polls_acts_at_once() {
+        let cfg = SequenceConfig {
+            gnss_prewarmed: true,
+            ..SequenceConfig::default()
+        };
+        let mut s = EmergencySequence::new(cfg, None);
+        s.handle(Event::Start);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Prompt);
+        s.handle(Event::Final(FinalResult::Ok)); // alarm SMS -> dial
+        s.handle(Event::Final(FinalResult::Ok)); // call placed -> GNSS query
+        s.handle(Event::GnssInfo(None));
+        s.handle(Event::Final(FinalResult::Ok)); // no fix -> wait
+        assert_eq!(s.state(), State::GnssDelay);
+        // nothing is in flight, so the cancel starts right away
+        assert_eq!(
+            s.handle(Event::UserCancel),
+            send(Command::Hangup, cfg.cmd_timeout_ms)
+        );
+        // the pending delay no longer matters
+        assert_eq!(s.handle(Event::DelayElapsed), Action::None);
+        assert_eq!(
+            s.handle(Event::Timeout), // hang-up unanswered: go on anyway
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            all_clear_sms_ok(&mut s, cfg),
+            Action::Finished(Outcome {
+                sms_sent: true,
+                call_placed: true,
+                user_cancelled: true,
+                all_clear_sms_sent: true,
+                ..outcome()
+            })
+        );
+    }
+
+    #[test]
+    fn cancel_after_the_sequence_finished_hangs_up_and_sends_all_clear() {
+        let cfg = SequenceConfig::default();
+        let mut s = EmergencySequence::new(cfg, Some(fix()));
+        s.handle(Event::Start);
+        s.handle(Event::Final(FinalResult::Ok));
+        s.handle(Event::Prompt);
+        s.handle(Event::SmsRef(42));
+        s.handle(Event::Final(FinalResult::Ok)); // alarm SMS with position
+        s.handle(Event::Final(FinalResult::Ok)); // GNSS on
+        let done = s.handle(Event::Final(FinalResult::Ok)); // call placed -> finished
+        assert!(matches!(done, Action::Finished(_)));
+        // the machine never hangs up by itself, so the call may still be ringing
+        assert_eq!(
+            s.handle(Event::UserCancel),
+            send(Command::Hangup, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            s.handle(Event::Final(FinalResult::Ok)),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
+        assert_eq!(
+            all_clear_sms_ok(&mut s, cfg),
+            Action::Finished(Outcome {
+                sms_sent: true,
+                call_placed: true,
+                position: Some(fix()),
+                sms_ref: Some(42),
+                user_cancelled: true,
+                all_clear_sms_sent: true,
+                ..outcome()
+            })
+        );
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+    }
+
+    #[test]
+    fn cancel_before_start_is_ignored() {
+        let cfg = SequenceConfig::default();
+        let mut s = EmergencySequence::new(cfg, None);
+        // before Start the countdown (alarm.rs) owns the button
+        assert_eq!(s.handle(Event::UserCancel), Action::None);
+        assert_eq!(s.state(), State::Idle);
+        assert_eq!(
+            s.handle(Event::Start),
+            send(Command::SmsTextMode, cfg.cmd_timeout_ms)
+        );
     }
 
     #[test]
@@ -2136,6 +2513,7 @@ mod tests {
                         let headline = match kind {
                             SmsKind::Alarm => "Fall detected.",
                             SmsKind::Position => "Fall position update.",
+                            SmsKind::AllClear => panic!("unexpected all-clear SMS"),
                         };
                         let text = build_alarm_sms(&mut sms, headline, s.position()).unwrap();
                         match kind {
@@ -2146,6 +2524,7 @@ mod tests {
                                 text,
                                 "Fall position update. Position: 55.1234567,37.6543210"
                             ),
+                            SmsKind::AllClear => unreachable!(),
                         }
                         let out = sms_body(&mut buf, SmsText::new(text).unwrap()).unwrap();
                         assert_eq!(out.last(), Some(&SMS_TERMINATOR));
