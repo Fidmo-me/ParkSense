@@ -32,3 +32,6 @@ ml/runs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Video build files (voice, stills, silent picture)
+videos/build/
