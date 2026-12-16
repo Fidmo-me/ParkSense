@@ -10,4 +10,5 @@ pub mod modem;
 pub mod power;
 pub mod proto;
 pub mod psml;
+pub mod timewait;
 pub mod window;
