@@ -9,6 +9,7 @@ import {
   decode,
   encode,
   fromHex,
+  hasTime,
   toHex,
 } from "../src/proto.ts";
 import type { Packet } from "../src/proto.ts";
@@ -16,7 +17,7 @@ import type { Packet } from "../src/proto.ts";
 // Golden vectors from the shared BLE packet spec (same hex is tested in Rust).
 const FALL_HEX = "010100d2496b94110000072cdb20ea97711600001eda";
 const STATUS_HEX = "010564d2496b1e0f0000ffffff7fffffff7f00000c77";
-const FALL_NO_TIME_HEX = "01010000000094110000ffffff7fffffff7f00009be8";
+const FALL_NO_TIME_HEX = "01017d00000094110000ffffff7fffffff7f0000dde5";
 const FALL_AFTER_ALARM_HEX = "010100d2496b94110000072cdb20ea97711602007cbc";
 
 const FALL: Packet = {
@@ -65,7 +66,7 @@ test("golden vector STATUS: decode matches struct (unknown coords -> null)", () 
 });
 
 test("golden vector FALL_EVENT without time: encode and decode match", () => {
-  const p: Packet = { ...FALL, timestampS: 0, latE7: null, lonE7: null };
+  const p: Packet = { ...FALL, timestampS: 125, latE7: null, lonE7: null };
   assert.equal(toHex(encode(p)), FALL_NO_TIME_HEX);
   assert.deepEqual(decode(fromHex(FALL_NO_TIME_HEX)), { ok: true, packet: p });
 });
@@ -157,4 +158,13 @@ test("encode rejects out-of-range fields", () => {
 test("fromHex rejects malformed input", () => {
   assert.throws(() => fromHex("abc"));
   assert.throws(() => fromHex("zz"));
+});
+
+test("hasTime: everything before 2026-01-01 UTC is an unknown time", () => {
+  assert.equal(hasTime({ ...FALL, timestampS: 0 }), false);
+  assert.equal(hasTime({ ...FALL, timestampS: 125 }), false); // uptime
+  assert.equal(hasTime({ ...FALL, timestampS: 1072915200 }), false); // 2004: a clock nobody set
+  assert.equal(hasTime({ ...FALL, timestampS: 1767225599 }), false);
+  assert.equal(hasTime({ ...FALL, timestampS: 1767225600 }), true);
+  assert.equal(hasTime(FALL), true);
 });

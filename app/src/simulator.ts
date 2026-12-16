@@ -4,7 +4,7 @@
 // NOT measurements and NOT from any real person or device. It exists only so the UI can be
 // developed without hardware. The event rates and durations are invented for the demo.
 // The simulator emits encoded 22-byte packets, so the UI exercises the same decode() path as BLE.
-import { PacketType, encode } from "./proto.ts";
+import { FallCancel, PacketType, encode } from "./proto.ts";
 import type { Packet } from "./proto.ts";
 
 export const SYNTHETIC_LABEL = "СИНТЕТИЧЕСКИЕ ДАННЫЕ: симуляция, а не измерения";
@@ -38,8 +38,8 @@ function fogPacket(rng: () => number, ts: number): Packet {
   return { version: 1, type: PacketType.FOG_EVENT, timestampS: ts, valueA: Math.max(500, around(rng, 6000, 3000)), latE7: null, lonE7: null, valueB: 0 };
 }
 
-function fallPacket(rng: () => number, ts: number): Packet {
-  return { version: 1, type: PacketType.FALL_EVENT, timestampS: ts, valueA: around(rng, 4000, 1500), latE7: FAKE_LAT_E7, lonE7: FAKE_LON_E7, valueB: rng() < 0.5 ? 1 : 0 };
+function fallPacket(rng: () => number, ts: number, valueB = Math.floor(rng() * 3)): Packet {
+  return { version: 1, type: PacketType.FALL_EVENT, timestampS: ts, valueA: around(rng, 4000, 1500), latE7: FAKE_LAT_E7, lonE7: FAKE_LON_E7, valueB };
 }
 
 export interface HistoryOptions {
@@ -51,7 +51,11 @@ export interface HistoryOptions {
   days?: number;
 }
 
-/** Synthetic history: per day one STATUS packet, 0..3 FOG episodes, rare FALL events. Chronological. */
+/**
+ * Synthetic history: per day one STATUS packet, 0..3 FOG episodes, rare FALL events. On top of that
+ * one fall per cancel value and two events without a time, so the demo shows every kind of log entry.
+ * Sorted by timestampS.
+ */
 export function simulateHistory(opts: HistoryOptions): Packet[] {
   const rng = makeRng(opts.seed ?? 1);
   const days = opts.days ?? 21;
@@ -64,6 +68,12 @@ export function simulateHistory(opts: HistoryOptions): Packet[] {
     for (let i = 0; i < fogCount; i++) out.push(fogPacket(rng, at(9 + i * 3)));
     if (rng() < 0.05) out.push(fallPacket(rng, at(15)));
   }
+  for (const cancel of Object.values(FallCancel)) {
+    out.push(fallPacket(rng, opts.endS - Math.floor((days * DAY_S * (cancel + 1)) / 4), cancel));
+  }
+  // The belt did not know the time: uptime instead, and no GPS fix (it would have given the time).
+  out.push({ ...fallPacket(rng, 125, FallCancel.NOT_CANCELLED), latE7: null, lonE7: null });
+  out.push(fogPacket(rng, 480));
   return out.sort((a, b) => a.timestampS - b.timestampS);
 }
 

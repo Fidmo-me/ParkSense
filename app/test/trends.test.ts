@@ -66,8 +66,21 @@ test("dailyEvents: time zone offset moves an event to the next local day", () =>
 });
 
 test("dailyEvents: a packet with a wrong clock cannot create thousands of days", () => {
-  const days = dailyEvents([pkt(PacketType.STATUS, 0, 3800), pkt(PacketType.FOG_EVENT, D0, 1000)], 0, 90);
+  // 2026-01-01 passes as a real time but is 379 days before D0
+  const days = dailyEvents([pkt(PacketType.STATUS, 1767225600, 3800), pkt(PacketType.FOG_EVENT, D0, 1000)], 0, 90);
   assert.equal(days.length, 90);
   assert.equal(days.at(-1)?.day, "2027-01-15");
   assert.equal(days.at(-1)?.fogEpisodes, 1);
+});
+
+test("dailyEvents: events without a time belong to no day", () => {
+  const timed = pkt(PacketType.FOG_EVENT, D0, 1000);
+  assert.deepEqual(dailyEvents([pkt(PacketType.FALL_EVENT, 125, 4000), pkt(PacketType.STATUS, 0, 3800), timed]), dailyEvents([timed]));
+  assert.deepEqual(dailyEvents([pkt(PacketType.FALL_EVENT, 125, 4000)]), []);
+});
+
+test("dailyEvents: a fall cancelled after the alarm also counts as cancelled", () => {
+  const days = dailyEvents([0, 1, 2].map((valueB) => pkt(PacketType.FALL_EVENT, D0 + valueB, 4000, valueB)));
+  assert.equal(days[0]?.falls, 3);
+  assert.equal(days[0]?.fallsCancelled, 2);
 });

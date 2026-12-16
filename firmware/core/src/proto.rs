@@ -9,7 +9,7 @@
 //! off  size  field
 //!   0  u8    version (= 1)
 //!   1  u8    type (1 FALL, 2 FOG, 5 STATUS; 3 and 4 are reserved)
-//!   2  u32   timestamp_s (unix seconds; before 2026-01-01 = unknown, the belt sends 0)
+//!   2  u32   timestamp_s (unix seconds; before 2026-01-01 = unknown, see `event_timestamp`)
 //!   6  u32   value_a
 //!  10  i32   lat_e7  (0x7FFFFFFF = unknown)
 //!  14  i32   lon_e7  (0x7FFFFFFF = unknown)
@@ -27,9 +27,20 @@ pub const PAYLOAD_LEN: usize = PACKET_LEN - 2;
 pub const VERSION: u8 = 1;
 /// Marker for "coordinate unknown" in `lat_e7` / `lon_e7`.
 pub const COORD_UNKNOWN: i32 = 0x7FFF_FFFF;
-/// What the belt writes to `timestamp_s` while it does not know the time (decision 30). Readers
-/// treat everything before [`MIN_PLAUSIBLE_UNIX_S`] as unknown, see [`Packet::has_time`].
-pub const TIMESTAMP_UNKNOWN: u32 = 0;
+
+/// `timestamp_s` of an event (decision 30). `clock`: unix time of the event if the belt has a
+/// clock; `uptime_s`: seconds from power-on to the event.
+///
+/// Without a plausible clock the uptime is sent. Readers treat everything before
+/// [`MIN_PLAUSIBLE_UNIX_S`] as "time unknown" ([`Packet::has_time`]), and the uptime keeps two
+/// otherwise equal events from becoming byte-identical packets, which the app drops.
+pub const fn event_timestamp(clock: Option<u32>, uptime_s: u32) -> u32 {
+    match clock {
+        Some(unix_s) if unix_s >= MIN_PLAUSIBLE_UNIX_S => unix_s,
+        _ if uptime_s < MIN_PLAUSIBLE_UNIX_S => uptime_s,
+        _ => MIN_PLAUSIBLE_UNIX_S - 1,
+    }
+}
 
 /// Packet type (byte 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +129,7 @@ impl Packet {
         self.lat_e7 != COORD_UNKNOWN && self.lon_e7 != COORD_UNKNOWN
     }
 
-    /// `timestamp_s` is a real time, not [`TIMESTAMP_UNKNOWN`] or a clock that was never set.
+    /// `timestamp_s` is a real time, not an uptime ([`event_timestamp`]) or a clock never set.
     pub const fn has_time(&self) -> bool {
         self.timestamp_s >= MIN_PLAUSIBLE_UNIX_S
     }
@@ -174,8 +185,8 @@ mod tests {
     const FALL_HEX: &str = "010100d2496b94110000072cdb20ea97711600001eda";
     /// Golden vector shared with the TypeScript implementation.
     const STATUS_HEX: &str = "010564d2496b1e0f0000ffffff7fffffff7f00000c77";
-    /// Golden vector shared with the TypeScript implementation: the belt did not know the time.
-    const FALL_NO_TIME_HEX: &str = "01010000000094110000ffffff7fffffff7f00009be8";
+    /// Golden vector shared with the TypeScript implementation: no clock, 125 s after power-on.
+    const FALL_NO_TIME_HEX: &str = "01017d00000094110000ffffff7fffffff7f0000dde5";
     /// Golden vector shared with the TypeScript implementation: cancelled after the alarm.
     const FALL_AFTER_ALARM_HEX: &str = "010100d2496b94110000072cdb20ea97711602007cbc";
 
@@ -245,7 +256,7 @@ mod tests {
     #[test]
     fn golden_fall_without_time() {
         let p = Packet {
-            timestamp_s: TIMESTAMP_UNKNOWN,
+            timestamp_s: event_timestamp(None, 125),
             lat_e7: COORD_UNKNOWN,
             lon_e7: COORD_UNKNOWN,
             ..fall_packet()
@@ -263,6 +274,40 @@ mod tests {
         };
         assert_eq!(p.encode(), hex_to_bytes(FALL_AFTER_ALARM_HEX));
         assert_eq!(Packet::decode(&hex_to_bytes(FALL_AFTER_ALARM_HEX)), Ok(p));
+    }
+
+    #[test]
+    fn a_known_clock_is_used_as_is() {
+        assert_eq!(event_timestamp(Some(1_800_000_000), 125), 1_800_000_000);
+        assert_eq!(event_timestamp(Some(1_767_225_600), 125), 1_767_225_600);
+    }
+
+    #[test]
+    fn without_a_clock_the_uptime_is_sent() {
+        assert_eq!(event_timestamp(None, 0), 0);
+        assert_eq!(event_timestamp(None, 125), 125);
+        // a clock that nobody set (2004) is no clock
+        assert_eq!(event_timestamp(Some(1_072_915_200), 125), 125);
+        assert_eq!(event_timestamp(Some(1_767_225_599), 125), 125);
+    }
+
+    #[test]
+    fn an_uptime_never_looks_like_a_real_time() {
+        assert_eq!(event_timestamp(None, 1_767_225_600), 1_767_225_599);
+        assert_eq!(event_timestamp(None, u32::MAX), 1_767_225_599);
+    }
+
+    #[test]
+    fn equal_falls_without_a_clock_stay_different_packets() {
+        // the app drops byte-identical packets (decision 14)
+        let at = |uptime_s| Packet {
+            timestamp_s: event_timestamp(None, uptime_s),
+            lat_e7: COORD_UNKNOWN,
+            lon_e7: COORD_UNKNOWN,
+            ..fall_packet()
+        };
+        assert_ne!(at(125).encode(), at(126).encode());
+        assert!(!at(125).has_time());
     }
 
     #[test]

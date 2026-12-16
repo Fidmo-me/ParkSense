@@ -8,11 +8,11 @@ import { connectBle, isWebBluetoothAvailable } from "./ble.ts";
 import type { BleConnection } from "./ble.ts";
 import { lineChartSvg } from "./chart.ts";
 import { toCsv } from "./export.ts";
-import { packetDetails, packetTitle } from "./format.ts";
+import { packetDetails, packetTitle, recordTime, untimedNote } from "./format.ts";
 import { PacketType, decode } from "./proto.ts";
 import { SYNTHETIC_LABEL, simulateHistoryBytes, startLiveSimulation } from "./simulator.ts";
 import { IdbStore } from "./store-idb.ts";
-import { MemoryStore } from "./store.ts";
+import { MemoryStore, newestFirst } from "./store.ts";
 import type { EventStore } from "./store.ts";
 import { dailyEvents } from "./trends.ts";
 
@@ -21,6 +21,7 @@ const $ = (id: string): any => doc.getElementById(id);
 
 const LOG_LIMIT = 200;
 const nowS = (): number => Math.floor(Date.now() / 1000);
+const localTime = (unixS: number): string => new Date(unixS * 1000).toLocaleString("ru-RU");
 const tzOffsetMin = (): number => -new Date().getTimezoneOffset();
 
 let realStore: EventStore = new MemoryStore();
@@ -75,16 +76,19 @@ async function render(): Promise<void> {
   $("charts").innerHTML = charts
     .map((c) => `<figure>${lineChartSvg({ title: c.title, unit: c.unit, points: agg.map((a) => ({ label: a.day.slice(5), value: c.get(a) })) })}</figure>`)
     .join("");
+  const note = untimedNote(packets);
+  $("untimed").hidden = note === "";
+  $("untimed").textContent = note;
 
   // Log (newest first). Text is set with textContent, never innerHTML.
   const list = $("log");
   list.textContent = "";
-  const shown = records.slice(-LOG_LIMIT).reverse();
+  const shown = newestFirst(records, LOG_LIMIT);
   for (const rec of shown) {
     const li = doc.createElement("li");
     li.className = rec.packet.type === PacketType.FALL_EVENT ? "fall" : "";
     const time = doc.createElement("time");
-    time.textContent = new Date(rec.packet.timestampS * 1000).toLocaleString("ru-RU");
+    time.textContent = recordTime(rec, localTime);
     const title = doc.createElement("strong");
     title.textContent = packetTitle(rec.packet.type);
     const details = doc.createElement("span");

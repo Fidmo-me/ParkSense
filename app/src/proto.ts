@@ -4,11 +4,11 @@
 // Little-endian, fixed length:
 //   off 0  u8   version = 1
 //   off 1  u8   type: 1=FALL_EVENT, 2=FOG_EVENT, 5=STATUS (3 and 4 are reserved: former station results)
-//   off 2  u32  timestamp_s (unix seconds)
+//   off 2  u32  timestamp_s (unix seconds; before 2026-01-01 = time unknown, then it is the belt's uptime)
 //   off 6  u32  value_a: FALL/FOG = duration_ms; STATUS = battery_mv
 //   off 10 i32  lat_e7 (0x7FFFFFFF = unknown)
 //   off 14 i32  lon_e7 (same)
-//   off 18 u16  value_b: FALL/FOG = 1 if cancelled else 0; STATUS = flags
+//   off 18 u16  value_b: FALL = FallCancel below; FOG = 0; STATUS = flags
 //   off 20 u16  crc16 of bytes 0..19, CRC-16/CCITT-FALSE, stored little-endian
 //
 // Erasable TypeScript syntax only (no enums / namespaces / parameter properties),
@@ -17,6 +17,18 @@
 export const PACKET_LEN = 22;
 export const PROTO_VERSION = 1;
 export const COORD_UNKNOWN = 0x7fffffff;
+/** 2026-01-01T00:00:00Z, same as MIN_PLAUSIBLE_UNIX_S in firmware/core/src/modem.rs (decision 30). */
+export const MIN_PLAUSIBLE_UNIX_S = 1767225600;
+
+/** valueB of FALL_EVENT: what the "I'm OK" button did (decision 31). */
+export const FallCancel = {
+  /** Not pressed: the belt tried to call for help. Not proof that the SMS or the call went through. */
+  NOT_CANCELLED: 0,
+  /** Cancelled before anything could reach the relative. */
+  IN_TIME: 1,
+  /** Cancelled when the alarm SMS or the call may already have reached the relative. */
+  AFTER_ALARM: 2,
+} as const;
 
 export const PacketType = {
   FALL_EVENT: 1,
@@ -30,7 +42,7 @@ export type PacketTypeId = (typeof PacketType)[keyof typeof PacketType];
 export interface Packet {
   version: number;
   type: PacketTypeId;
-  /** Unix seconds. */
+  /** Unix seconds, or the belt's uptime if it did not know the time: check hasTime() first. */
   timestampS: number;
   /** See header: meaning depends on type. */
   valueA: number;
@@ -39,6 +51,11 @@ export interface Packet {
   lonE7: number | null;
   /** See header: meaning depends on type. */
   valueB: number;
+}
+
+/** timestampS is a real time, not an uptime or a clock that nobody set. */
+export function hasTime(p: Packet): boolean {
+  return p.timestampS >= MIN_PLAUSIBLE_UNIX_S;
 }
 
 export type DecodeError = "length" | "version" | "type" | "crc";

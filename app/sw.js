@@ -2,7 +2,7 @@
 // Minimal service worker: precaches the app shell, network-first with cache fallback (so offline works,
 // and during development you still get fresh files). It does not cache or store any health data;
 // records live in IndexedDB inside the page. Bump CACHE when the shell changes.
-const CACHE = "parksense-shell-v1";
+const CACHE = "parksense-shell-v2";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icons/icon.svg"];
 
 self.addEventListener("install", (event) => {

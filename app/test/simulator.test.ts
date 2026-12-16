@@ -2,7 +2,7 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { SYNTHETIC_LABEL, makeRng, simulateHistory, simulateHistoryBytes, startLiveSimulation } from "../src/simulator.ts";
-import { PACKET_LEN, PacketType, decode } from "../src/proto.ts";
+import { PACKET_LEN, PacketType, decode, hasTime } from "../src/proto.ts";
 import { dailyEvents } from "../src/trends.ts";
 
 const END = 1800000000;
@@ -32,7 +32,7 @@ test("history is deterministic, chronological and all bytes decode with a valid 
     assert.ok(r.ok);
     if (r.ok) {
       assert.ok(r.packet.timestampS >= prev);
-      assert.ok(r.packet.timestampS <= END && r.packet.timestampS > END - 21 * 86400);
+      if (hasTime(r.packet)) assert.ok(r.packet.timestampS <= END && r.packet.timestampS > END - 21 * 86400);
       prev = r.packet.timestampS;
     }
   }
@@ -64,4 +64,13 @@ test("live simulation emits decodable packets on a timer and can be stopped", ()
   } finally {
     mock.timers.reset();
   }
+});
+
+test("history shows the unusual cases: events without a time and every cancel value", () => {
+  const h = simulateHistory({ endS: END });
+  const untimed = h.filter((p) => !hasTime(p));
+  assert.deepEqual(untimed.map((p) => p.type), [PacketType.FALL_EVENT, PacketType.FOG_EVENT]);
+  for (const p of untimed) assert.equal(p.latE7, null); // a GPS fix would also have given the time
+  const cancels = new Set(h.filter((p) => p.type === PacketType.FALL_EVENT).map((p) => p.valueB));
+  assert.deepEqual([...cancels].sort(), [0, 1, 2]);
 });

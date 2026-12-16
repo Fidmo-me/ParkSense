@@ -58,9 +58,14 @@ test("toCsv: golden FALL and STATUS vectors produce exact rows", () => {
 });
 
 test("toCsv: FOG and STATUS columns, negative coordinates", () => {
-  const fog: Packet = { version: 1, type: PacketType.FOG_EVENT, timestampS: 0, valueA: 950, latE7: null, lonE7: null, valueB: 1 };
-  const status: Packet = { version: 1, type: PacketType.STATUS, timestampS: 1, valueA: 3900, latE7: -123456789, lonE7: -5, valueB: 3 };
+  const fog: Packet = { version: 1, type: PacketType.FOG_EVENT, timestampS: 1800000000, valueA: 950, latE7: null, lonE7: null, valueB: 1 };
+  const status: Packet = { version: 1, type: PacketType.STATUS, timestampS: 1800000001, valueA: 3900, latE7: -123456789, lonE7: -5, valueB: 3 };
   const lines = toCsv([fog, status]).split("\r\n");
-  assert.equal(lines[1], "1970-01-01T00:00:00.000Z,0,FOG_EVENT,950,1,,,,");
-  assert.equal(lines[2], "1970-01-01T00:00:01.000Z,1,STATUS,,,3900,3,-12.3456789,-0.0000005");
+  assert.equal(lines[1], "2027-01-15T08:00:00.000Z,1800000000,FOG_EVENT,950,1,,,,");
+  assert.equal(lines[2], "2027-01-15T08:00:01.000Z,1800000001,STATUS,,,3900,3,-12.3456789,-0.0000005");
+});
+
+test("toCsv: an unknown time gives an empty date, the raw value and the cancel code stay", () => {
+  const fall: Packet = { version: 1, type: PacketType.FALL_EVENT, timestampS: 125, valueA: 4500, latE7: null, lonE7: null, valueB: 2 };
+  assert.equal(toCsv([fall]).split("\r\n")[1], ",125,FALL_EVENT,4500,2,,,,");
 });

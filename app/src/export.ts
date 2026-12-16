@@ -6,13 +6,16 @@
 // (spreadsheet formula-injection guard, OWASP "CSV injection"). Numbers are never altered, and neither
 // are strings that are plain decimal numbers such as "-12.3456789" (used for coordinates).
 //
+// Unknown time (see hasTime in proto.ts): timestamp_utc is empty, timestamp_s keeps the raw value (the
+// belt's uptime). "cancelled" is the raw value_b; for FALL_EVENT: 0 no, 1 in time, 2 after the alarm.
+//
 // TODO(PDF): PDF export is NOT implemented. Without third-party dependencies the options are
 //   (a) window.print() on a print-styled report page (user picks "Save as PDF") - simplest;
 //   (b) a hand-written minimal PDF writer (text + lines only) - doable but needs review;
 //   (c) a library (e.g. pdf-lib / jsPDF) - needs npm, which is not allowed in this skeleton.
 //   The team must pick one and decide what the doctor-facing report should contain.
 import type { Packet } from "./proto.ts";
-import { PacketType } from "./proto.ts";
+import { PacketType, hasTime } from "./proto.ts";
 
 export type Cell = string | number | null;
 
@@ -58,7 +61,7 @@ function deg(e7: number | null): string | null {
 export function packetToRow(p: Packet): Cell[] {
   const isEvent = p.type === PacketType.FALL_EVENT || p.type === PacketType.FOG_EVENT;
   return [
-    new Date(p.timestampS * 1000).toISOString(),
+    hasTime(p) ? new Date(p.timestampS * 1000).toISOString() : null,
     p.timestampS,
     typeName(p.type),
     isEvent ? p.valueA : null,

@@ -1,7 +1,7 @@
 // AI-DRAFT: review and understand before use (rule A3.3).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MemoryStore } from "../src/store.ts";
+import { MemoryStore, newestFirst } from "../src/store.ts";
 import { PacketType } from "../src/proto.ts";
 import type { Packet } from "../src/proto.ts";
 
@@ -55,4 +55,31 @@ test("clear empties the store", async () => {
   await s.add(pkt(PacketType.STATUS, 100));
   await s.clear();
   assert.deepEqual(await s.list(), []);
+});
+
+test("newestFirst: an event without a time is placed by its receive time", async () => {
+  const T = 1800000000;
+  const s = new MemoryStore();
+  await s.add(pkt(PacketType.FALL_EVENT, T), T + 1);
+  await s.add(pkt(PacketType.FALL_EVENT, 125), T + 50);
+  await s.add(pkt(PacketType.FALL_EVENT, T + 100), T + 101);
+  const times = (limit: number, rs: Awaited<ReturnType<typeof s.list>>) => newestFirst(rs, limit).map((r) => r.packet.timestampS);
+  const all = await s.list();
+  assert.deepEqual(times(10, all), [T + 100, 125, T]);
+  // so the log limit does not push it out first
+  assert.deepEqual(times(2, all), [T + 100, 125]);
+});
+
+test("newestFirst: events without a time received together keep the belt's order", async () => {
+  const T = 1800000000;
+  const s = new MemoryStore();
+  for (const uptime of [300, 125, 1000]) await s.add(pkt(PacketType.FOG_EVENT, uptime), T);
+  assert.deepEqual(newestFirst(await s.list(), 10).map((r) => r.packet.timestampS), [1000, 300, 125]);
+});
+
+test("two equal falls without a time are both kept when their uptime differs", async () => {
+  const s = new MemoryStore();
+  assert.equal(await s.add(pkt(PacketType.FALL_EVENT, 125, 4500)), true);
+  assert.equal(await s.add(pkt(PacketType.FALL_EVENT, 900, 4500)), true);
+  assert.equal((await s.list()).length, 2);
 });

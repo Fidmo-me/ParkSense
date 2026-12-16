@@ -4,7 +4,7 @@
 // - MemoryStore (this file): in-memory, tested.
 // - IndexedDB adapter: src/store-idb.ts (thin, NOT tested offline, see that file).
 import type { Packet } from "./proto.ts";
-import { encode, toHex } from "./proto.ts";
+import { encode, hasTime, toHex } from "./proto.ts";
 
 export interface StoredRecord {
   /** Stable id = hex of the encoded 22-byte packet. Re-delivery of the same packet gives the same id. */
@@ -46,6 +46,16 @@ export function matches(rec: StoredRecord, q: ListQuery): boolean {
 export function compareRecords(a: StoredRecord, b: StoredRecord): number {
   if (a.packet.timestampS !== b.packet.timestampS) return a.packet.timestampS - b.packet.timestampS;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * The newest `limit` records for the log, newest first. A record without a time is placed by its
+ * receive time: its timestampS is a small number, so it would sink to the bottom and be the first
+ * to fall out of the limit.
+ */
+export function newestFirst(records: readonly StoredRecord[], limit: number): StoredRecord[] {
+  const at = (r: StoredRecord): number => (hasTime(r.packet) ? r.packet.timestampS : r.receivedAtS);
+  return [...records].sort((a, b) => at(b) - at(a) || compareRecords(b, a)).slice(0, limit);
 }
 
 export class MemoryStore implements EventStore {
