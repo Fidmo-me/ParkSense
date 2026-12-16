@@ -80,5 +80,8 @@ cd firmware/wearable; cargo build
 - Work on a branch (`night-work` or a feature branch), never directly on `main`.
 - Commit and push only when asked. Commit messages: English, `area: summary` (e.g. `modem: ...`, `ml: ...`, `docs: ...`).
 - Code, comments and commit messages in English. Chat with the user in Russian.
+- Chat style: informal and friendly, but no slang. Explain in plain words, as to a smart newcomer:
+  short sentences, a term gets a one-line explanation the first time, an example helps more than theory.
+  Being informal does not mean agreeing: say plainly when an idea is bad. Project documents stay formal.
 - Small steps: one change plus its test, run the checks, then move on.
 - Do not edit `.env`, secrets or `.claude/settings.local.json` unless asked.
