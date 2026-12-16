@@ -1,0 +1,158 @@
+<!doctype html>
+<!-- AI-DRAFT: night summary page written by an AI assistant (Claude Code); the team reviews it. -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ParkSense — что сделано ночью 17.12</title>
+<style>
+  :root { --ink:#1d2433; --muted:#5b6475; --bg:#f6f7fb; --card:#fff; --blue:#2f6fde; --green:#1f9d63; --amber:#c98a12; --red:#c8443a; --line:#dde1ea; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:17px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:720px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:26px; line-height:1.2; margin:8px 0 4px; }
+  h2 { font-size:20px; margin:0 0 8px; }
+  .sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin:14px 0; }
+  .tag { display:inline-block; font-size:13px; padding:2px 8px; border-radius:999px; margin-right:6px; }
+  .ok { background:#e3f5ec; color:var(--green); }
+  .no { background:#fdeceb; color:var(--red); }
+  .q  { background:#fff4dc; color:var(--amber); }
+  ul { padding-left:20px; margin:6px 0; }
+  li { margin:4px 0; }
+  code { font:14px ui-monospace, Consolas, monospace; background:#eef1f7; padding:1px 5px; border-radius:5px; }
+  svg { width:100%; height:auto; display:block; margin:10px 0; }
+  svg text { font-family:-apple-system, "Segoe UI", Roboto, sans-serif; }
+  .big { font-size:34px; font-weight:700; }
+  .stats { display:flex; gap:10px; flex-wrap:wrap; }
+  .stat { flex:1 1 140px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .stat div:last-child { color:var(--muted); font-size:14px; }
+  ol li { margin:8px 0; }
+  .note { color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Что ИИ сделал ночью</h1>
+  <p class="sub">17 декабря 2026, ветка <code>night-work</code>. Решения №30, №33 и №34: пояс помнит события и досчитывает их время.</p>
+
+  <div class="stats">
+    <div class="stat"><div class="big">3</div><div>новых модуля в <code>firmware/core</code></div></div>
+    <div class="stat"><div class="big">189</div><div>тестов проходят (было 156)</div></div>
+    <div class="stat"><div class="big">1</div><div>настоящая ошибка найдена ревью и исправлена</div></div>
+  </div>
+
+  <div class="card">
+    <h2>Зачем это нужно</h2>
+    <p>Пояс может поймать падение раньше, чем узнает точное время: модем ещё не поймал сеть. Раньше такое событие уходило с пометкой «время неизвестно». Теперь пояс:</p>
+    <ul>
+      <li>записывает событие во флеш-память, чтобы оно пережило выключение;</li>
+      <li>ждёт время до 10 минут и, если оно нашлось, считает время события задним числом;</li>
+      <li>отправляет каждое событие в приложение один раз.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>1. Ожидание времени — <code>timewait.rs</code></h2>
+    <p>Пример: падение на 100-й секунде после включения, тревога закрыта на 140-й, на 300-й модем сообщил время 12:00:00.</p>
+    <svg viewBox="0 0 400 300" role="img" aria-label="Шкала времени: падение, конец тревоги, время найдено, предел 10 минут">
+      <line x1="40" y1="20" x2="40" y2="250" stroke="#5b6475" stroke-width="2"/>
+      <rect x="32" y="85" width="16" height="165" fill="#2f6fde" opacity="0.18"/>
+      <g font-size="17">
+        <circle cx="40" cy="25" r="9" fill="#c8443a"/><text x="62" y="31">100 с — падение</text>
+        <circle cx="40" cy="85" r="9" fill="#c98a12"/><text x="62" y="91">140 с — тревога закрыта</text>
+        <text x="62" y="113" font-size="14" fill="#2f6fde">отсюда ждём время ≤ 10 минут</text>
+        <circle cx="40" cy="160" r="9" fill="#1f9d63"/><text x="62" y="166">300 с — время 12:00:00</text>
+        <line x1="26" y1="250" x2="54" y2="250" stroke="#5b6475" stroke-width="3"/><text x="62" y="256">740 с — предел ожидания</text>
+      </g>
+      <text x="200" y="292" text-anchor="middle" font-size="16" fill="#1f9d63" font-weight="600">300 − 100 = 200 с назад → 11:56:40</text>
+    </svg>
+    <ul>
+      <li>Для падения 10 минут считаются от закрытия тревоги, для застывания от его конца.</li>
+      <li>Время так и не нашлось — событие уходит как «время неизвестно».</li>
+      <li>Время нашлось после отправки — второй, исправленный пакет не шлём: иначе в журнале будет два падения.</li>
+      <li>SMS и звонок ничего не ждут, их это не касается.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>2. Одна запись журнала — <code>journal.rs</code></h2>
+    <p>Каждое событие — 48 байт во флеш-памяти. Особенность флеш-памяти: без стирания она умеет только «гасить» биты (1 → 0). Поэтому отметку «отправлено» и найденное время мы оставляем пустыми (0xFF) и дописываем потом.</p>
+    <svg viewBox="0 0 400 330" role="img" aria-label="Схема записи 48 байт">
+      <g font-size="16">
+        <text x="0" y="18" fill="#2f6fde" font-size="15">пишется сразу, защищено CRC</text>
+        <rect x="0" y="28" width="400" height="40" rx="6" fill="#dbe6fb" stroke="#2f6fde"/><text x="12" y="54">заголовок: номер, включение, секунды</text>
+        <rect x="0" y="74" width="400" height="40" rx="6" fill="#dbe6fb" stroke="#2f6fde"/><text x="12" y="100">событие (пакет BLE, 22 байта)</text>
+        <rect x="0" y="120" width="400" height="40" rx="6" fill="#dbe6fb" stroke="#2f6fde"/><text x="12" y="146">CRC — контрольная сумма</text>
+        <text x="0" y="190" fill="#c98a12" font-size="15">остаётся пустым (0xFF), дописывается потом</text>
+        <rect x="0" y="200" width="400" height="40" rx="6" fill="#fff4dc" stroke="#c98a12"/><text x="12" y="226">отметка «отправлено»</text>
+        <rect x="0" y="246" width="400" height="40" rx="6" fill="#fff4dc" stroke="#c98a12"/><text x="12" y="272">найденное время + его инверсия</text>
+      </g>
+      <text x="0" y="318" font-size="14" fill="#5b6475">инверсия — то же число, все биты наоборот</text>
+    </svg>
+    <ul>
+      <li>Питание пропало посреди записи — запись битая, её пропускаем.</li>
+      <li>Время записалось наполовину — читается как «времени нет», а не как неверное время.</li>
+    </ul>
+    <p class="note">CRC — контрольная сумма: если хоть один бит испорчен, она не сходится. Тест переворачивает каждый бит записи по очереди.</p>
+  </div>
+
+  <div class="card">
+    <h2>3. Журнал по кругу — <code>flashlog.rs</code></h2>
+    <p>Память поделена на сектора (на ESP32-S3 по 4096 байт, примерно 85 записей). Записи идут подряд. Когда место кончилось, стирается самый старый сектор целиком.</p>
+    <svg viewBox="0 0 400 280" role="img" aria-label="Кольцевой журнал из четырёх секторов">
+      <defs><marker id="a" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#5b6475"/></marker></defs>
+      <g font-size="17" text-anchor="middle">
+        <rect x="10" y="10" width="170" height="90" rx="10" fill="#e3f5ec" stroke="#1f9d63"/>
+        <text x="95" y="48">сектор 1</text><text x="95" y="74" font-size="15" fill="#5b6475">самые старые</text>
+        <rect x="220" y="10" width="170" height="90" rx="10" fill="#e3f5ec" stroke="#1f9d63"/>
+        <text x="305" y="48">сектор 2</text><text x="305" y="74" font-size="15" fill="#5b6475">новее</text>
+        <rect x="220" y="140" width="170" height="90" rx="10" fill="#e3f5ec" stroke="#1f9d63"/>
+        <text x="305" y="178">сектор 3</text><text x="305" y="204" font-size="15" fill="#5b6475">самые новые</text>
+        <rect x="10" y="140" width="170" height="90" rx="10" fill="#fdeceb" stroke="#c8443a"/>
+        <text x="95" y="178">сектор 4</text><text x="95" y="204" font-size="15" fill="#c8443a">пишем сюда</text>
+      </g>
+      <g stroke="#5b6475" stroke-width="2" fill="none" marker-end="url(#a)">
+        <path d="M182 55 L216 55"/><path d="M305 102 L305 136"/><path d="M218 185 L184 185"/><path d="M95 138 L95 104" stroke-dasharray="5 4"/>
+      </g>
+      <text x="200" y="262" text-anchor="middle" font-size="15" fill="#5b6475">когда места нет, следующий сектор</text>
+      <text x="200" y="280" text-anchor="middle" font-size="15" fill="#5b6475">стирается целиком, и всё идёт по кругу</text>
+    </svg>
+    <p>После включения журнал ищет запись с самым большим номером и продолжает за ней.</p>
+    <p>Порядок для прошивки, чтобы событие не ушло дважды с разным временем: <b>записать время → отправить → поставить «отправлено»</b>.</p>
+  </div>
+
+  <div class="card">
+    <h2>Что проверено, а что нет</h2>
+    <p><span class="tag ok">проверено</span></p>
+    <ul>
+      <li>Тесты писались до кода: сначала все падали, потом прошли.</li>
+      <li>Мутации: в код специально вносились ошибки, тесты ловили их. Одна выжившая закрыта новым тестом, ещё одна оказалась ненужной проверкой и удалена.</li>
+      <li>Обрыв питания в каждом байте записи и посреди стирания сектора: журнал не ломается.</li>
+      <li>Ревью отдельным агентом на Sonnet. Нашлась настоящая ошибка: после неудачного стирания журнал мог стереть не тот сектор и потерять свежие события. Исправлено, на это есть тест.</li>
+      <li><code>cargo fmt</code>, <code>clippy</code>, все 189 тестов.</li>
+    </ul>
+    <p><span class="tag no">не проверено</span></p>
+    <ul>
+      <li>На настоящей плате и настоящей флеш-памяти не запускалось.</li>
+      <li>Драйвер флеш-памяти ESP32-S3 не написан, к прошивке пояса модули не подключены: нужен детектор команды и плата модема.</li>
+      <li>Прошивка пояса этой ночью не собиралась.</li>
+      <li>Команда код ещё не смотрела (в файлах стоит метка <code>AI-DRAFT</code>).</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2><span class="tag q">нужен ответ</span> Вопросы команде</h2>
+    <ol>
+      <li><b>Формат записи (48 байт)</b> выбрал ИИ. Утвердить или поменять?</li>
+      <li><b>Подтверждение доставки.</b> «Отправлено» сейчас значит «пакет ушёл по Bluetooth». Если телефон в этот момент потерял связь, событие может не дойти. Добавлять подтверждение от приложения? Это изменение протокола.</li>
+      <li><b>Сколько памяти под журнал.</b> Совет ИИ: 4 сектора = 16 КБ, около 340 событий.</li>
+      <li><b>Перестраховка после обрыва стирания.</b> Стирать сектор заново после каждого некорректного выключения? Решать после проверки на плате.</li>
+      <li><b>Шифрование флеш-памяти.</b> Если его включать, нужна запись по 16 байт, и формат придётся менять [не проверено].</li>
+    </ol>
+  </div>
+
+  <p class="note">Подробно: <code>docs/ai-log/night-2026-12-17.md</code>. Коммиты: 85ee0c6, 11b2650, 6a76105, 6d4c455. Все записаны в <code>AI_USAGE.md</code>.</p>
+</main>
+</body>
+</html>
