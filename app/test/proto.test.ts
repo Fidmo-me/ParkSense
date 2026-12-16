@@ -16,6 +16,8 @@ import type { Packet } from "../src/proto.ts";
 // Golden vectors from the shared BLE packet spec (same hex is tested in Rust).
 const FALL_HEX = "010100d2496b94110000072cdb20ea97711600001eda";
 const STATUS_HEX = "010564d2496b1e0f0000ffffff7fffffff7f00000c77";
+const FALL_NO_TIME_HEX = "01010000000094110000ffffff7fffffff7f00009be8";
+const FALL_AFTER_ALARM_HEX = "010100d2496b94110000072cdb20ea97711602007cbc";
 
 const FALL: Packet = {
   version: 1,
@@ -60,6 +62,18 @@ test("golden vector STATUS: encode matches hex", () => {
 test("golden vector STATUS: decode matches struct (unknown coords -> null)", () => {
   const r = decode(fromHex(STATUS_HEX));
   assert.deepEqual(r, { ok: true, packet: STATUS });
+});
+
+test("golden vector FALL_EVENT without time: encode and decode match", () => {
+  const p: Packet = { ...FALL, timestampS: 0, latE7: null, lonE7: null };
+  assert.equal(toHex(encode(p)), FALL_NO_TIME_HEX);
+  assert.deepEqual(decode(fromHex(FALL_NO_TIME_HEX)), { ok: true, packet: p });
+});
+
+test("golden vector FALL_EVENT cancelled after the alarm: encode and decode match", () => {
+  const p: Packet = { ...FALL, valueB: 2 };
+  assert.equal(toHex(encode(p)), FALL_AFTER_ALARM_HEX);
+  assert.deepEqual(decode(fromHex(FALL_AFTER_ALARM_HEX)), { ok: true, packet: p });
 });
 
 test("golden vectors have the fixed length", () => {

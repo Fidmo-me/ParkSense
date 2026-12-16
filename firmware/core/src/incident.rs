@@ -17,12 +17,15 @@
 //!   sends the all-clear SMS (decision 25, [`Event::UserCancel`]).
 //! * GNSS is switched on only after the countdown (decision 27): the sequence always starts
 //!   without a known position and with `gnss_prewarmed = false`, whatever the config says.
+//! * The fall record for the app is final only when the incident is closed, because the button
+//!   works until then: see [`Incident::fall_cancel`] (decision 31).
 //!
 //! Like the other core modules it has no clock and no I/O: time comes in through
 //! [`Incident::tick`], modem lines through [`Incident::modem_event`].
 
 use crate::alarm::{Alarm, AlarmState};
 use crate::modem::{Action, Command, EmergencySequence, Event, SequenceConfig, State};
+use crate::proto::FallCancel;
 
 /// Decision 29: the incident stays open at most 10 minutes after the sequence finished while the
 /// call may still be up, in case the modem never reports the end of the call.
@@ -118,6 +121,24 @@ impl Incident {
     /// Step of the emergency sequence (for the log).
     pub fn sequence_state(&self) -> State {
         self.seq.state()
+    }
+
+    /// `value_b` of the fall packet for the app (decision 31). `None` before the first fall and
+    /// while the incident is active: the button can still change it, so send the packet after the
+    /// incident is closed.
+    pub fn fall_cancel(&self) -> Option<FallCancel> {
+        if self.phase != Phase::Over {
+            return None;
+        }
+        Some(if self.alarm.state() == AlarmState::Cancelled {
+            FallCancel::InTime
+        } else if !self.seq.user_cancelled() {
+            FallCancel::NotCancelled
+        } else if self.seq.alarm_may_have_reached() {
+            FallCancel::AfterAlarm
+        } else {
+            FallCancel::InTime
+        })
     }
 
     /// The team's detector reports a fall. Ignored on charge (decision 24) and while an incident
@@ -226,6 +247,7 @@ mod tests {
     use crate::alarm::DEFAULT_COUNTDOWN_MS;
     use crate::modem::{Command, FinalResult, Outcome, SmsKind};
     use crate::power::modem_switch;
+    use crate::proto::FallCancel;
 
     const SECOND: u32 = 1_000;
 
@@ -566,6 +588,92 @@ mod tests {
         inc.fall_detected(false);
         inc.button();
         assert!(!modem_switch(true, true, inc.active()).on);
+    }
+
+    #[test]
+    fn a_cancel_during_the_countdown_is_recorded_as_in_time() {
+        let mut inc = incident();
+        inc.fall_detected(false);
+        inc.button();
+        assert_eq!(inc.fall_cancel(), Some(FallCancel::InTime));
+    }
+
+    #[test]
+    fn an_uncancelled_fall_is_recorded_only_after_the_call() {
+        let mut inc = incident();
+        assert_eq!(inc.fall_cancel(), None); // no fall yet
+        inc.fall_detected(false);
+        assert_eq!(inc.fall_cancel(), None); // the button may still be pressed
+        let cfg = SequenceConfig {
+            followup_max_polls: 0,
+            ..SequenceConfig::default()
+        };
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
+        run_to_finish(&mut inc);
+        assert_eq!(inc.phase(), Phase::CallOpen);
+        assert_eq!(inc.fall_cancel(), None); // the button still works (decision 29)
+        inc.call_ended();
+        assert_eq!(inc.fall_cancel(), Some(FallCancel::NotCancelled));
+    }
+
+    #[test]
+    fn a_cancel_after_the_alarm_sms_is_recorded_as_after_alarm() {
+        let mut inc = incident();
+        inc.fall_detected(false);
+        inc.tick(DEFAULT_COUNTDOWN_MS);
+        inc.modem_event(ok());
+        inc.modem_event(Event::Prompt); // alarm body handed to the modem
+        inc.button();
+        assert_eq!(inc.fall_cancel(), None); // the all-clear SMS still has to go out
+        // the modem never confirms anything, but the relative may have got the alarm
+        for _ in 0..20 {
+            if inc.active() {
+                inc.modem_event(Event::Timeout);
+            }
+        }
+        assert_eq!(inc.phase(), Phase::Over);
+        assert_eq!(inc.fall_cancel(), Some(FallCancel::AfterAlarm));
+    }
+
+    #[test]
+    fn a_cancel_after_only_a_dial_is_recorded_as_after_alarm() {
+        let cfg = SequenceConfig {
+            followup_max_polls: 0,
+            sms_max_attempts: 0,
+            ..SequenceConfig::default()
+        };
+        let mut inc = Incident::new(DEFAULT_COUNTDOWN_MS, cfg, DEFAULT_CALL_CAP_MS);
+        inc.fall_detected(false);
+        assert_eq!(
+            inc.tick(DEFAULT_COUNTDOWN_MS),
+            send(Command::Dial, cfg.call_timeout_ms)
+        );
+        inc.button();
+        inc.modem_event(ok()); // dialled -> hang up
+        inc.modem_event(ok()); // hung up -> no SMS attempts in this config
+        assert_eq!(inc.phase(), Phase::Over);
+        assert_eq!(inc.fall_cancel(), Some(FallCancel::AfterAlarm));
+    }
+
+    #[test]
+    fn a_cancel_before_anything_left_the_belt_is_recorded_as_in_time() {
+        // the countdown expired, but no alarm text reached the modem and nothing was dialled
+        let mut inc = incident();
+        inc.fall_detected(false);
+        inc.tick(DEFAULT_COUNTDOWN_MS);
+        inc.button();
+        let done = inc.modem_event(ok());
+        assert!(matches!(done, Step::Modem(Action::Finished(_))));
+        assert_eq!(inc.fall_cancel(), Some(FallCancel::InTime));
+    }
+
+    #[test]
+    fn a_new_fall_clears_the_old_cancel_record() {
+        let mut inc = incident();
+        inc.fall_detected(false);
+        inc.button();
+        inc.fall_detected(false);
+        assert_eq!(inc.fall_cancel(), None);
     }
 
     #[test]

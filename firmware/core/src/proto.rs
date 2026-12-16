@@ -9,13 +9,15 @@
 //! off  size  field
 //!   0  u8    version (= 1)
 //!   1  u8    type (1 FALL, 2 FOG, 5 STATUS; 3 and 4 are reserved)
-//!   2  u32   timestamp_s (unix seconds)
+//!   2  u32   timestamp_s (unix seconds; before 2026-01-01 = unknown, the belt sends 0)
 //!   6  u32   value_a
 //!  10  i32   lat_e7  (0x7FFFFFFF = unknown)
 //!  14  i32   lon_e7  (0x7FFFFFFF = unknown)
 //!  18  u16   value_b
 //!  20  u16   crc16 of bytes 0..20, CRC-16/CCITT-FALSE
 //! ```
+
+use crate::modem::MIN_PLAUSIBLE_UNIX_S;
 
 /// Total packet length in bytes.
 pub const PACKET_LEN: usize = 22;
@@ -25,14 +27,18 @@ pub const PAYLOAD_LEN: usize = PACKET_LEN - 2;
 pub const VERSION: u8 = 1;
 /// Marker for "coordinate unknown" in `lat_e7` / `lon_e7`.
 pub const COORD_UNKNOWN: i32 = 0x7FFF_FFFF;
+/// What the belt writes to `timestamp_s` while it does not know the time (decision 30). Readers
+/// treat everything before [`MIN_PLAUSIBLE_UNIX_S`] as unknown, see [`Packet::has_time`].
+pub const TIMESTAMP_UNKNOWN: u32 = 0;
 
 /// Packet type (byte 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PacketType {
-    /// `value_a` = duration_ms, `value_b` = 1 if the user cancelled, else 0.
+    /// `value_a` = duration_ms, `value_b` = [`FallCancel`].
     FallEvent = 1,
-    /// `value_a` = duration_ms, `value_b` = 1 if the user cancelled, else 0.
+    /// `value_a` = duration_ms, `value_b` = 0 until the team decides what the button does during
+    /// freezing (decision 31).
     FogEvent = 2,
     // 3 and 4 were the rehab station results (station removed on 2026-12-14).
     // They stay reserved and are rejected as `UnknownType`; do not reuse them.
@@ -50,6 +56,19 @@ impl PacketType {
             _ => None,
         }
     }
+}
+
+/// "I'm OK" in a fall record: `value_b` of [`PacketType::FallEvent`] (decision 31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum FallCancel {
+    /// The button was not pressed: the belt tried to call for help. NOT proof that the SMS or the
+    /// call went through.
+    NotCancelled = 0,
+    /// Cancelled before anything could reach the relative.
+    InTime = 1,
+    /// Cancelled when the alarm SMS or the call may already have reached the relative.
+    AfterAlarm = 2,
 }
 
 /// Decoded packet. The meaning of `value_a` / `value_b` depends on `ptype`.
@@ -97,6 +116,11 @@ impl Packet {
     /// Both coordinates are known (neither equals `COORD_UNKNOWN`).
     pub const fn has_position(&self) -> bool {
         self.lat_e7 != COORD_UNKNOWN && self.lon_e7 != COORD_UNKNOWN
+    }
+
+    /// `timestamp_s` is a real time, not [`TIMESTAMP_UNKNOWN`] or a clock that was never set.
+    pub const fn has_time(&self) -> bool {
+        self.timestamp_s >= MIN_PLAUSIBLE_UNIX_S
     }
 
     /// Serialise to the 22-byte wire format (version and CRC are filled in).
@@ -150,6 +174,10 @@ mod tests {
     const FALL_HEX: &str = "010100d2496b94110000072cdb20ea97711600001eda";
     /// Golden vector shared with the TypeScript implementation.
     const STATUS_HEX: &str = "010564d2496b1e0f0000ffffff7fffffff7f00000c77";
+    /// Golden vector shared with the TypeScript implementation: the belt did not know the time.
+    const FALL_NO_TIME_HEX: &str = "01010000000094110000ffffff7fffffff7f00009be8";
+    /// Golden vector shared with the TypeScript implementation: cancelled after the alarm.
+    const FALL_AFTER_ALARM_HEX: &str = "010100d2496b94110000072cdb20ea97711602007cbc";
 
     fn hex_to_bytes(s: &str) -> [u8; PACKET_LEN] {
         assert_eq!(s.len(), PACKET_LEN * 2);
@@ -212,6 +240,50 @@ mod tests {
         let p = Packet::decode(&hex_to_bytes(STATUS_HEX)).unwrap();
         assert_eq!(p, status_packet());
         assert!(!p.has_position());
+    }
+
+    #[test]
+    fn golden_fall_without_time() {
+        let p = Packet {
+            timestamp_s: TIMESTAMP_UNKNOWN,
+            lat_e7: COORD_UNKNOWN,
+            lon_e7: COORD_UNKNOWN,
+            ..fall_packet()
+        };
+        assert_eq!(p.encode(), hex_to_bytes(FALL_NO_TIME_HEX));
+        assert_eq!(Packet::decode(&hex_to_bytes(FALL_NO_TIME_HEX)), Ok(p));
+        assert!(!p.has_time());
+    }
+
+    #[test]
+    fn golden_fall_cancelled_after_the_alarm() {
+        let p = Packet {
+            value_b: FallCancel::AfterAlarm as u16,
+            ..fall_packet()
+        };
+        assert_eq!(p.encode(), hex_to_bytes(FALL_AFTER_ALARM_HEX));
+        assert_eq!(Packet::decode(&hex_to_bytes(FALL_AFTER_ALARM_HEX)), Ok(p));
+    }
+
+    #[test]
+    fn time_before_2026_is_unknown() {
+        let at = |timestamp_s| Packet {
+            timestamp_s,
+            ..fall_packet()
+        };
+        assert!(!at(0).has_time());
+        assert!(!at(1_072_915_200).has_time()); // 2004-01-01: a clock nobody set
+        assert!(!at(1_767_225_599).has_time());
+        assert!(at(1_767_225_600).has_time()); // 2026-01-01T00:00:00Z
+        assert!(at(1_800_000_000).has_time());
+    }
+
+    #[test]
+    fn fall_cancel_wire_values() {
+        // 0 and 1 keep their meaning from before decision 31
+        assert_eq!(FallCancel::NotCancelled as u16, 0);
+        assert_eq!(FallCancel::InTime as u16, 1);
+        assert_eq!(FallCancel::AfterAlarm as u16, 2);
     }
 
     #[test]

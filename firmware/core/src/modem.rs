@@ -1130,6 +1130,17 @@ impl EmergencySequence {
         self.state
     }
 
+    /// The alarm may have reached the relative: the alarm SMS body was handed to the modem, or
+    /// their phone may have rung. Only then a cancel sends the all-clear SMS (decision 25).
+    pub fn alarm_may_have_reached(&self) -> bool {
+        self.alarm_body_sent || self.dial_attempted
+    }
+
+    /// [`Event::UserCancel`] was accepted.
+    pub fn user_cancelled(&self) -> bool {
+        self.cancel_requested
+    }
+
     /// Position known so far (use it to build the SMS text for [`Command::SmsBody`]).
     pub fn position(&self) -> Option<Position> {
         self.fix
@@ -1215,10 +1226,9 @@ impl EmergencySequence {
         }
     }
 
-    /// The relative gets the all-clear only if the alarm may have reached them: the alarm SMS body
-    /// was handed to the modem, or their phone may have rung.
+    /// The relative gets the all-clear only if the alarm may have reached them.
     fn after_hangup(&mut self) -> Action {
-        if self.alarm_body_sent || self.dial_attempted {
+        if self.alarm_may_have_reached() {
             self.start_sms(SmsKind::AllClear)
         } else {
             self.finish()
