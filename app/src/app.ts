@@ -4,6 +4,7 @@
 // Two data sources are kept strictly apart:
 //  - real mode: records come from BLE and are saved in IndexedDB (IdbStore), falling back to memory if unavailable;
 //  - simulation mode: SYNTHETIC records live only in a throw-away MemoryStore and are never saved.
+// The routing lives in sources.ts: BLE packets that arrive while a simulation is shown still go to the real store.
 import { connectBle, isWebBluetoothAvailable } from "./ble.ts";
 import type { BleConnection } from "./ble.ts";
 import { chartFigure } from "./chart.ts";
@@ -11,9 +12,9 @@ import { toCsv } from "./export.ts";
 import { packetDetails, packetTitle, recordTime, untimedNote } from "./format.ts";
 import { PacketType, decode } from "./proto.ts";
 import { SYNTHETIC_LABEL, simulateHistoryBytes, startLiveSimulation } from "./simulator.ts";
+import { DataSources } from "./sources.ts";
 import { IdbStore } from "./store-idb.ts";
 import { MemoryStore, newestFirst } from "./store.ts";
-import type { EventStore } from "./store.ts";
 import { dailyEvents } from "./trends.ts";
 
 const doc = (globalThis as any).document;
@@ -24,9 +25,7 @@ const nowS = (): number => Math.floor(Date.now() / 1000);
 const localTime = (unixS: number): string => new Date(unixS * 1000).toLocaleString("ru-RU");
 const tzOffsetMin = (): number => -new Date().getTimezoneOffset();
 
-let realStore: EventStore = new MemoryStore();
-let store: EventStore = realStore;
-let simulating = false;
+const sources = new DataSources(new MemoryStore());
 let stopLive: (() => void) | null = null;
 let ble: BleConnection | null = null;
 
@@ -35,35 +34,35 @@ async function initRealStore(): Promise<void> {
     if ((globalThis as any).indexedDB) {
       const idb = new IdbStore();
       await idb.list(); // probe
-      realStore = idb;
+      sources.setReal(idb);
     }
   } catch {
     setStatus("IndexedDB недоступен: данные хранятся только до закрытия страницы");
   }
-  store = realStore;
 }
 
 function setStatus(text: string): void {
   $("status").textContent = text;
 }
 
-async function ingest(bytes: Uint8Array): Promise<void> {
+/** Live simulator packets. Dropped by sources if the simulation has already been stopped. */
+async function ingestSynthetic(bytes: Uint8Array): Promise<void> {
   const r = decode(bytes);
   if (!r.ok) {
     setStatus(`Отброшен некорректный пакет (${r.error})`);
     return;
   }
-  await store.add(r.packet, nowS());
-  await render();
+  if (await sources.addSynthetic(r.packet, nowS())) await render();
 }
 
 async function render(): Promise<void> {
+  const simulating = sources.simulating;
   $("sim-banner").hidden = !simulating;
   $("sim-banner").textContent = simulating ? SYNTHETIC_LABEL : "";
   $("btn-simulate").textContent = simulating ? "Остановить симуляцию" : "Симуляция";
   $("btn-connect").textContent = ble ? "Отключить" : "Подключить";
 
-  const records = await store.list();
+  const records = await sources.shown.list();
   const packets = records.map((r) => r.packet);
 
   // Charts: descriptive daily counts only (no trend rule, see trends.ts)
@@ -101,22 +100,20 @@ async function render(): Promise<void> {
 }
 
 async function toggleSimulation(): Promise<void> {
-  if (simulating) {
+  if (sources.simulating) {
     stopLive?.();
     stopLive = null;
-    simulating = false;
-    store = realStore;
-    setStatus("Симуляция остановлена");
+    sources.stopSimulation();
+    setStatus(ble ? `Подключено: ${ble.deviceName}` : "Симуляция остановлена");
   } else {
     stopLive = null;
-    simulating = true;
-    store = new MemoryStore(); // synthetic data never touches the real store
+    const synthetic = sources.startSimulation(); // synthetic data never touches the real store
     for (const b of simulateHistoryBytes({ endS: nowS(), days: 21 })) {
       const r = decode(b);
-      if (r.ok) await store.add(r.packet, nowS());
+      if (r.ok) await synthetic.add(r.packet, nowS());
     }
-    stopLive = startLiveSimulation((b) => void ingest(b), { intervalMs: 3000 });
-    setStatus("Идёт симуляция");
+    stopLive = startLiveSimulation((b) => void ingestSynthetic(b), { intervalMs: 3000 });
+    setStatus(ble ? "Идёт симуляция. Данные пояса сохраняются и появятся после остановки" : "Идёт симуляция");
   }
   await render();
 }
@@ -130,11 +127,11 @@ async function toggleConnect(): Promise<void> {
     setStatus("Web Bluetooth недоступен в этом браузере (нужен Chrome и https или localhost)");
     return;
   }
-  if (simulating) await toggleSimulation();
+  if (sources.simulating) await toggleSimulation();
   try {
     setStatus("Подключение...");
     ble = await connectBle({
-      onPacket: (p) => void store.add(p, nowS()).then(render),
+      onPacket: (p) => void sources.addReal(p, nowS()).then(render),
       onInvalid: (e) => setStatus(`Отброшен некорректный пакет (${e})`),
       onDisconnected: () => {
         ble = null;
@@ -151,8 +148,8 @@ async function toggleConnect(): Promise<void> {
 }
 
 async function exportCsv(): Promise<void> {
-  const packets = (await store.list()).map((r) => r.packet);
-  const prefix = simulating ? "synthetic-" : "";
+  const packets = (await sources.shown.list()).map((r) => r.packet);
+  const prefix = sources.simulating ? "synthetic-" : "";
   const blob = new Blob([toCsv(packets)], { type: "text/csv;charset=utf-8" });
   const a = doc.createElement("a");
   a.href = URL.createObjectURL(blob);
