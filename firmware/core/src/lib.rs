@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod alarm;
+pub mod delivery;
 pub mod flashlog;
 pub mod imu;
 pub mod incident;
@@ -12,5 +13,7 @@ pub mod modem;
 pub mod power;
 pub mod proto;
 pub mod psml;
+#[cfg(test)]
+mod testflash;
 pub mod timewait;
 pub mod window;
