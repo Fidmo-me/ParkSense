@@ -30,7 +30,8 @@ pub trait Flash {
     fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), Self::Error>;
     /// Write `data`. Flash can only turn 1 bits into 0; the caller writes only erased bytes.
     /// Must accept any length at any offset: marks are 1 and 8 bytes at unaligned offsets.
-    /// [NOT VERIFIED] Plain ESP-IDF partitions allow this; encrypted ones need 16-byte writes.
+    /// Plain ESP-IDF partitions allow this; encrypted ones need 16-byte writes (verified in the
+    /// ESP-IDF v5.5 `esp_partition.h` docs of `esp_partition_write`, 2026-12-17).
     fn write(&mut self, offset: usize, data: &[u8]) -> Result<(), Self::Error>;
     /// Set every byte of sector `index` to 0xFF.
     fn erase(&mut self, index: usize) -> Result<(), Self::Error>;
