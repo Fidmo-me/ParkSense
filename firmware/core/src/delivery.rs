@@ -12,6 +12,9 @@
 //!   later event can arrive in the app before an earlier one;
 //! - one indication in flight; no confirmation, a failed one, a link drop or
 //!   [`CONFIRM_TIMEOUT_S`] without an answer sends the same record again;
+//! - below ATT MTU [`MIN_MTU`] a record goes as two fragments (decision 2, [`crate::proto::split`]),
+//!   each its own indication; the record is marked sent only after both are confirmed, and any
+//!   failure, timeout or link change restarts it from the first fragment;
 //! - unsent records from an earlier power-on go at once as "time unknown": their uptime belongs
 //!   to another power-on and cannot be backfilled.
 //!
@@ -27,33 +30,81 @@
 //! seen by the "nothing to send" shortcut and could wait until the next change.
 
 use crate::flashlog::{Error, Flash, FlashLog};
-use crate::proto::{PACKET_LEN, Packet};
+use crate::proto::{FIRST_FRAGMENT_LEN, PACKET_LEN, Packet, split};
 use crate::timewait::TimeWait;
 
 /// Smallest ATT MTU that fits one packet in one indication: 3 bytes of ATT header + packet.
-/// The default MTU of 23 leaves only 20 bytes. The phone asks for the MTU; the belt only sets
-/// the largest one it accepts [from memory of the BLE Core spec, NOT VERIFIED]. Below this MTU
-/// nothing is sent and events stay in the journal: the two-notification fallback of decision 2
-/// is not written yet.
+/// The phone asks for the MTU; the belt only sets the largest one it accepts [from memory of the
+/// BLE Core spec, NOT VERIFIED]. Between [`MIN_ATT_MTU`] and this, packets go as two fragments.
 pub const MIN_MTU: u16 = 3 + PACKET_LEN as u16;
+
+/// The smallest ATT MTU there is (the default). It carries 20 bytes, one first fragment.
+pub const MIN_ATT_MTU: u16 = 3 + FIRST_FRAGMENT_LEN as u16;
 
 /// Send again after this many seconds without a confirmation (the ATT transaction timeout).
 pub const CONFIRM_TIMEOUT_S: u32 = 30;
 
-/// A packet to send as one indication.
+/// Which bytes of the record an indication carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// The whole 22-byte packet.
+    Whole,
+    /// First fragment, 20 bytes.
+    First,
+    /// Second fragment, 4 bytes.
+    Second,
+}
+
+/// One indication to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outgoing {
     pub seq: u32,
-    pub bytes: [u8; PACKET_LEN],
+    pub part: Part,
+    buf: [u8; PACKET_LEN],
+    len: usize,
+}
+
+impl Outgoing {
+    fn new(seq: u32, part: Part, bytes: &[u8]) -> Self {
+        let mut buf = [0u8; PACKET_LEN];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Self {
+            seq,
+            part,
+            buf,
+            len: bytes.len(),
+        }
+    }
+
+    /// The bytes of the indication.
+    pub fn bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Down,
+    Fragments,
+    Whole,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct InFlight {
+    seq: u32,
+    part: Part,
+    since_s: u32,
 }
 
 /// Delivery state for one power-on. `N` is the number of events that can wait for the time.
 pub struct Delivery<const N: usize> {
     wait: TimeWait<N>,
     boot: u16,
-    link_ready: bool,
-    /// The record sent and not confirmed yet, with the uptime when it was sent.
-    in_flight: Option<(u32, u32)>,
+    link: Link,
+    /// The indication sent and not confirmed yet.
+    in_flight: Option<InFlight>,
+    /// The first fragment of this record was confirmed; the second goes next.
+    second_due: Option<u32>,
     /// A backfilled time whose write to flash failed: `(seq, unix_s)`, retried on `poll`.
     unwritten_time: Option<(u32, u32)>,
     /// The last scan found nothing to send and no record changed since: skip the next scan.
@@ -69,8 +120,9 @@ impl<const N: usize> Delivery<N> {
         Self {
             wait: TimeWait::new(wait_s),
             boot,
-            link_ready: false,
+            link: Link::Down,
             in_flight: None,
+            second_due: None,
             unwritten_time: None,
             idle: false,
         }
@@ -98,13 +150,23 @@ impl<const N: usize> Delivery<N> {
     }
 
     /// Report the link state: the app subscribed to indications and the negotiated ATT MTU.
-    /// Losing the link drops the indication in flight; the record goes again later.
+    /// Any change restarts the record being sent. A lost link drops the indication in flight;
+    /// a new MTU on the same link keeps waiting for its answer, because the stack allows only one
+    /// unconfirmed indication at a time.
     pub fn set_link(&mut self, subscribed: bool, mtu: u16) {
-        let ready = subscribed && mtu >= MIN_MTU;
-        if !ready {
-            self.in_flight = None;
+        let link = match (subscribed, mtu) {
+            (false, _) => Link::Down,
+            (true, m) if m >= MIN_MTU => Link::Whole,
+            (true, m) if m >= MIN_ATT_MTU => Link::Fragments,
+            (true, _) => Link::Down,
+        };
+        if link != self.link {
+            self.second_due = None;
+            if link == Link::Down {
+                self.in_flight = None;
+            }
         }
-        self.link_ready = ready;
+        self.link = link;
     }
 
     /// Store times that arrived, then return the next packet to indicate, if any.
@@ -132,13 +194,29 @@ impl<const N: usize> Delivery<N> {
             }
         }
 
-        if let Some((_, since_s)) = self.in_flight
-            && now_s.saturating_sub(since_s) >= CONFIRM_TIMEOUT_S
+        if let Some(sent) = self.in_flight
+            && now_s.saturating_sub(sent.since_s) >= CONFIRM_TIMEOUT_S
         {
             self.in_flight = None;
         }
 
-        if !self.link_ready || self.in_flight.is_some() || self.idle {
+        if self.link == Link::Down || self.in_flight.is_some() {
+            return Ok(None);
+        }
+        if let Some(seq) = self.second_due.take() {
+            match log.find(seq) {
+                Ok(record) => {
+                    let (_, second) = split(&record.packet_to_send().encode());
+                    return Ok(Some(self.send(seq, Part::Second, &second, now_s)));
+                }
+                // Erased by the ring after the first fragment: the next record starts with its
+                // own first fragment, which replaces the half packet in the app.
+                Err(Error::NotFound) => {}
+                // A read error restarts the record from the first fragment, like a lost one.
+                Err(e) => return Err(e),
+            }
+        }
+        if self.idle {
             return Ok(None);
         }
 
@@ -147,37 +225,53 @@ impl<const N: usize> Delivery<N> {
             if record.sent || self.wait.contains(record.seq) {
                 continue;
             }
-            self.in_flight = Some((record.seq, now_s));
-            return Ok(Some(Outgoing {
-                seq: record.seq,
-                bytes: record.packet_to_send().encode(),
+            let packet = record.packet_to_send().encode();
+            return Ok(Some(if self.link == Link::Whole {
+                self.send(record.seq, Part::Whole, &packet, now_s)
+            } else {
+                let (first, _) = split(&packet);
+                self.send(record.seq, Part::First, &first, now_s)
             }));
         }
         self.idle = true;
         Ok(None)
     }
 
-    /// Report the result of the indication for record `seq`: `ok` when the phone confirmed it.
-    /// An answer for another record, or with nothing in flight (for example a late answer after
-    /// a link drop), does nothing.
+    /// Report the result of indication `sent`: `ok` when the phone confirmed it. An answer for
+    /// another record or fragment, or with nothing in flight (for example a late answer after a
+    /// link drop), does nothing. A failed fragment restarts the record from the first one.
     pub fn confirmed<F: Flash>(
         &mut self,
         log: &mut FlashLog<F>,
-        seq: u32,
+        sent: &Outgoing,
         ok: bool,
     ) -> Result<(), Error<F::Error>> {
-        if !matches!(self.in_flight, Some((s, _)) if s == seq) {
+        if !matches!(self.in_flight, Some(f) if f.seq == sent.seq && f.part == sent.part) {
             return Ok(());
         }
         self.in_flight = None;
-        if ok {
-            match log.mark_sent(seq) {
+        // After an MTU change the record goes again whole, not as a second fragment.
+        if ok && sent.part == Part::First && self.link == Link::Fragments {
+            self.second_due = Some(sent.seq);
+        } else if ok && sent.part != Part::First {
+            match log.mark_sent(sent.seq) {
                 // Already marked, or erased by the ring meanwhile: nothing left to do.
                 Ok(()) | Err(Error::AlreadySet | Error::NotFound) => {}
                 Err(e) => return Err(e),
             }
         }
         Ok(())
+    }
+}
+
+impl<const N: usize> Delivery<N> {
+    fn send(&mut self, seq: u32, part: Part, bytes: &[u8], now_s: u32) -> Outgoing {
+        self.in_flight = Some(InFlight {
+            seq,
+            part,
+            since_s: now_s,
+        });
+        Outgoing::new(seq, part, bytes)
     }
 }
 
@@ -223,7 +317,18 @@ mod tests {
     }
 
     fn sent(out: Option<Outgoing>) -> Packet {
-        Packet::decode(&out.expect("nothing sent").bytes).unwrap()
+        let out = out.expect("nothing sent");
+        assert_eq!(out.part, Part::Whole);
+        Packet::decode(out.bytes()).unwrap()
+    }
+
+    /// What the firmware hands back to `confirmed`: only `seq` and `part` are compared.
+    fn whole(seq: u32) -> Outgoing {
+        Outgoing::new(seq, Part::Whole, &[])
+    }
+
+    fn part(seq: u32, part: Part) -> Outgoing {
+        Outgoing::new(seq, part, &[])
     }
 
     #[test]
@@ -241,15 +346,153 @@ mod tests {
     }
 
     #[test]
-    fn default_mtu_is_too_small_for_a_packet() {
+    fn mtu_picks_whole_packets_or_fragments() {
         let (mut log, mut d) = setup();
         d.record(&mut log, 5, 5, fall(5, Some(UNIX))).unwrap();
-        d.set_link(true, 23);
+        // Below the ATT minimum: not a usable link.
+        d.set_link(true, MIN_ATT_MTU - 1);
         assert_eq!(d.poll(&mut log, 6, None).unwrap(), None);
-        d.set_link(true, MIN_MTU - 1);
-        assert_eq!(d.poll(&mut log, 7, None).unwrap(), None);
+        for mtu in [MIN_ATT_MTU, MIN_MTU - 1] {
+            d.set_link(true, mtu);
+            assert_eq!(
+                d.poll(&mut log, 7, None).unwrap().unwrap().part,
+                Part::First
+            );
+            d.set_link(false, 0);
+        }
         d.set_link(true, MIN_MTU);
-        assert!(d.poll(&mut log, 8, None).unwrap().is_some());
+        assert_eq!(
+            d.poll(&mut log, 8, None).unwrap().unwrap().part,
+            Part::Whole
+        );
+    }
+
+    #[test]
+    fn small_mtu_sends_two_fragments_and_marks_sent_after_both() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, MIN_ATT_MTU);
+        let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
+        let b = d.record(&mut log, 2, 2, fall(2, Some(UNIX + 1))).unwrap();
+        let first = d.poll(&mut log, 3, None).unwrap().unwrap();
+        assert_eq!((first.seq, first.part), (a, Part::First));
+        assert_eq!(d.poll(&mut log, 4, None).unwrap(), None);
+        d.confirmed(&mut log, &first, true).unwrap();
+        assert!(!log.find(a).unwrap().sent);
+        let second = d.poll(&mut log, 5, None).unwrap().unwrap();
+        assert_eq!((second.seq, second.part), (a, Part::Second));
+        let packet = fall(1, Some(UNIX)).encode();
+        let (f0, f1) = crate::proto::split(&packet);
+        assert_eq!((first.bytes(), second.bytes()), (&f0[..], &f1[..]));
+        d.confirmed(&mut log, &second, true).unwrap();
+        assert!(log.find(a).unwrap().sent);
+        let next = d.poll(&mut log, 6, None).unwrap().unwrap();
+        assert_eq!((next.seq, next.part), (b, Part::First));
+    }
+
+    #[test]
+    fn a_failed_or_lost_fragment_restarts_from_the_first() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, MIN_ATT_MTU);
+        let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
+        let first = d.poll(&mut log, 2, None).unwrap().unwrap();
+        d.confirmed(&mut log, &first, true).unwrap();
+        let second = d.poll(&mut log, 3, None).unwrap().unwrap();
+        d.confirmed(&mut log, &second, false).unwrap();
+        assert_eq!(
+            d.poll(&mut log, 4, None).unwrap().unwrap().part,
+            Part::First
+        );
+        d.confirmed(&mut log, &first, true).unwrap();
+        assert_eq!(
+            d.poll(&mut log, 5, None).unwrap().unwrap().part,
+            Part::Second
+        );
+        // No answer for the second fragment: after the timeout, again from the first.
+        let out = d
+            .poll(&mut log, 5 + CONFIRM_TIMEOUT_S, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!((out.seq, out.part), (a, Part::First));
+        // A link drop between the fragments also restarts.
+        d.confirmed(&mut log, &out, true).unwrap();
+        d.set_link(false, 0);
+        d.set_link(true, MIN_ATT_MTU);
+        assert_eq!(
+            d.poll(&mut log, 40, None).unwrap().unwrap().part,
+            Part::First
+        );
+        assert!(!log.find(a).unwrap().sent);
+    }
+
+    #[test]
+    fn an_answer_for_the_other_fragment_is_ignored() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, MIN_ATT_MTU);
+        let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
+        let first = d.poll(&mut log, 2, None).unwrap().unwrap();
+        d.confirmed(&mut log, &first, true).unwrap();
+        assert_eq!(
+            d.poll(&mut log, 3, None).unwrap().unwrap().part,
+            Part::Second
+        );
+        // A stale answer for the first fragment must not count for the second.
+        d.confirmed(&mut log, &first, true).unwrap();
+        d.confirmed(&mut log, &part(a, Part::Whole), true).unwrap();
+        assert!(!log.find(a).unwrap().sent);
+        d.confirmed(&mut log, &part(a, Part::Second), true).unwrap();
+        assert!(log.find(a).unwrap().sent);
+    }
+
+    #[test]
+    fn mtu_change_between_fragments_restarts_the_record() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, MIN_ATT_MTU);
+        let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
+        let first = d.poll(&mut log, 2, None).unwrap().unwrap();
+        d.confirmed(&mut log, &first, true).unwrap();
+        d.set_link(true, 100);
+        let out = d.poll(&mut log, 3, None).unwrap().unwrap();
+        assert_eq!((out.seq, out.part), (a, Part::Whole));
+        // Reporting the same link again changes nothing.
+        d.set_link(true, 100);
+        d.confirmed(&mut log, &out, true).unwrap();
+        assert!(log.find(a).unwrap().sent);
+    }
+
+    #[test]
+    fn larger_mtu_while_a_fragment_is_in_flight_waits_for_its_answer() {
+        // One unconfirmed indication at a time: do not send the whole packet over it.
+        let (mut log, mut d) = setup();
+        d.set_link(true, MIN_ATT_MTU);
+        let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
+        let first = d.poll(&mut log, 2, None).unwrap().unwrap();
+        d.set_link(true, 100);
+        assert_eq!(d.poll(&mut log, 3, None).unwrap(), None);
+        // Its answer does not lead to a second fragment: the record goes again whole.
+        d.confirmed(&mut log, &first, true).unwrap();
+        let out = d.poll(&mut log, 4, None).unwrap().unwrap();
+        assert_eq!((out.seq, out.part), (a, Part::Whole));
+        assert!(!log.find(a).unwrap().sent);
+    }
+
+    #[test]
+    fn record_erased_by_the_ring_between_fragments_is_skipped() {
+        let log = FlashLog::open(RamFlash::new(2)).unwrap();
+        let mut d = Delivery::<4>::new(log.next_boot(), W);
+        let mut log = log;
+        d.set_link(true, MIN_ATT_MTU);
+        let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
+        let first = d.poll(&mut log, 2, None).unwrap().unwrap();
+        d.confirmed(&mut log, &first, true).unwrap();
+        // Fill the ring until record a is erased.
+        let mut last = a;
+        while log.find(a).is_ok() {
+            last = d.record(&mut log, 3, 3, fall(3, Some(UNIX + 3))).unwrap();
+        }
+        let out = d.poll(&mut log, 4, None).unwrap().unwrap();
+        assert_ne!(out.seq, a);
+        assert_eq!(out.part, Part::First);
+        assert!(out.seq <= last);
     }
 
     #[test]
@@ -282,11 +525,11 @@ mod tests {
         assert_eq!(d.poll(&mut log, 3, None).unwrap().unwrap().seq, a);
         // Not confirmed yet: nothing else goes out.
         assert_eq!(d.poll(&mut log, 4, None).unwrap(), None);
-        d.confirmed(&mut log, a, true).unwrap();
+        d.confirmed(&mut log, &whole(a), true).unwrap();
         assert!(log.find(a).unwrap().sent);
         assert!(!log.find(b).unwrap().sent);
         assert_eq!(d.poll(&mut log, 5, None).unwrap().unwrap().seq, b);
-        d.confirmed(&mut log, b, true).unwrap();
+        d.confirmed(&mut log, &whole(b), true).unwrap();
         assert_eq!(d.poll(&mut log, 6, None).unwrap(), None);
     }
 
@@ -296,7 +539,7 @@ mod tests {
         d.set_link(true, 100);
         let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
         assert_eq!(d.poll(&mut log, 2, None).unwrap().unwrap().seq, a);
-        d.confirmed(&mut log, a, false).unwrap();
+        d.confirmed(&mut log, &whole(a), false).unwrap();
         assert!(!log.find(a).unwrap().sent);
         assert_eq!(d.poll(&mut log, 3, None).unwrap().unwrap().seq, a);
     }
@@ -309,7 +552,7 @@ mod tests {
         assert!(d.poll(&mut log, 2, None).unwrap().is_some());
         d.set_link(false, 0);
         // A late confirmation after the link is gone must not mark anything.
-        d.confirmed(&mut log, a, true).unwrap();
+        d.confirmed(&mut log, &whole(a), true).unwrap();
         assert!(!log.find(a).unwrap().sent);
         d.set_link(true, 100);
         assert_eq!(d.poll(&mut log, 3, None).unwrap().unwrap().seq, a);
@@ -339,7 +582,7 @@ mod tests {
         let (mut log, mut d) = setup();
         d.set_link(true, 100);
         let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
-        d.confirmed(&mut log, a, true).unwrap();
+        d.confirmed(&mut log, &whole(a), true).unwrap();
         assert!(!log.find(a).unwrap().sent);
     }
 
@@ -352,7 +595,7 @@ mod tests {
         let c = d.record(&mut log, 3, 3, fall(3, Some(UNIX + 1))).unwrap();
         for want in [b, c] {
             assert_eq!(d.poll(&mut log, 4, None).unwrap().unwrap().seq, want);
-            d.confirmed(&mut log, want, true).unwrap();
+            d.confirmed(&mut log, &whole(want), true).unwrap();
         }
         assert_eq!(d.poll(&mut log, 5, None).unwrap(), None);
         assert_eq!(d.poll(&mut log, 1 + W, None).unwrap().unwrap().seq, waiting);
@@ -365,7 +608,7 @@ mod tests {
         let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
         let b = d.record(&mut log, 2, 2, fall(2, None)).unwrap();
         assert_eq!(d.poll(&mut log, 3, None).unwrap().unwrap().seq, a);
-        d.confirmed(&mut log, a, true).unwrap();
+        d.confirmed(&mut log, &whole(a), true).unwrap();
         // Reboot: b was still waiting for the time; its uptime cannot be backfilled now.
         let mut log = FlashLog::open(log.into_inner()).unwrap();
         let mut d = Delivery::<4>::new(log.next_boot(), W);
@@ -373,7 +616,7 @@ mod tests {
         let out = d.poll(&mut log, 0, Some(UNIX + 500)).unwrap().unwrap();
         assert_eq!(out.seq, b);
         assert_eq!(sent(Some(out)), fall(2, None));
-        d.confirmed(&mut log, b, true).unwrap();
+        d.confirmed(&mut log, &whole(b), true).unwrap();
         assert_eq!(d.poll(&mut log, 1, None).unwrap(), None);
     }
 
@@ -387,7 +630,7 @@ mod tests {
         let b = d.record(&mut log, 2, 2, fall(2, None)).unwrap();
         // a waits for the time, b found no slot and goes out as "time unknown".
         assert_eq!(d.poll(&mut log, 3, None).unwrap().unwrap().seq, b);
-        d.confirmed(&mut log, b, true).unwrap();
+        d.confirmed(&mut log, &whole(b), true).unwrap();
         assert_eq!(d.poll(&mut log, 4, None).unwrap(), None);
         assert_eq!(d.poll(&mut log, 1 + W, None).unwrap().unwrap().seq, a);
     }
@@ -411,12 +654,12 @@ mod tests {
         let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
         let b = d.record(&mut log, 2, 2, fall(2, Some(UNIX + 1))).unwrap();
         assert_eq!(d.poll(&mut log, 3, None).unwrap().unwrap().seq, a);
-        d.confirmed(&mut log, b, false).unwrap();
-        d.confirmed(&mut log, b, true).unwrap();
+        d.confirmed(&mut log, &whole(b), false).unwrap();
+        d.confirmed(&mut log, &whole(b), true).unwrap();
         assert!(!log.find(b).unwrap().sent);
         // a is still in flight: nothing else goes out.
         assert_eq!(d.poll(&mut log, 4, None).unwrap(), None);
-        d.confirmed(&mut log, a, true).unwrap();
+        d.confirmed(&mut log, &whole(a), true).unwrap();
         assert!(log.find(a).unwrap().sent);
     }
 
@@ -442,7 +685,7 @@ mod tests {
         let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
         assert!(d.poll(&mut log, 2, None).unwrap().is_some());
         log.flash_mut().budget = Some(0);
-        assert!(d.confirmed(&mut log, a, true).is_err());
+        assert!(d.confirmed(&mut log, &whole(a), true).is_err());
         log.flash_mut().budget = None;
         assert!(!log.find(a).unwrap().sent);
         assert_eq!(d.poll(&mut log, 3, None).unwrap().unwrap().seq, a);

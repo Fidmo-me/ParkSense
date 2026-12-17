@@ -28,6 +28,29 @@ pub const VERSION: u8 = 1;
 /// Marker for "coordinate unknown" in `lat_e7` / `lon_e7`.
 pub const COORD_UNKNOWN: i32 = 0x7FFF_FFFF;
 
+/// Length of the first fragment: header `0x00` + the first 19 packet bytes. It fills the 20 bytes
+/// one notification carries at the default ATT MTU of 23 (decision 2, fallback mode).
+pub const FIRST_FRAGMENT_LEN: usize = 20;
+/// Length of the second fragment: header `0x01` + the last 3 packet bytes.
+pub const SECOND_FRAGMENT_LEN: usize = 4;
+/// Packet bytes carried by the first fragment.
+const FIRST_PART: usize = FIRST_FRAGMENT_LEN - 1;
+const _: () = assert!(FIRST_PART + SECOND_FRAGMENT_LEN - 1 == PACKET_LEN);
+
+/// Split an encoded packet into two fragments for a link whose MTU is below 25 (decision 2).
+///
+/// The receiver tells the modes apart by length: a whole packet is always 22 bytes, fragments
+/// are 20 and 4. The packet itself, CRC included, does not change. Halves of two different
+/// packets usually fail the CRC, but not always (CRC-16 misses about 1 in 65536): the belt always
+/// restarts a record from the first fragment, so this needs a lost first fragment in the app.
+pub fn split(packet: &[u8; PACKET_LEN]) -> ([u8; FIRST_FRAGMENT_LEN], [u8; SECOND_FRAGMENT_LEN]) {
+    let mut first = [0u8; FIRST_FRAGMENT_LEN];
+    first[1..].copy_from_slice(&packet[..FIRST_PART]);
+    let mut second = [0x01u8; SECOND_FRAGMENT_LEN];
+    second[1..].copy_from_slice(&packet[FIRST_PART..]);
+    (first, second)
+}
+
 /// `timestamp_s` of an event (decision 30). `clock`: unix time of the event if the belt has a
 /// clock; `uptime_s`: seconds from power-on to the event.
 ///
@@ -189,6 +212,39 @@ mod tests {
     const FALL_NO_TIME_HEX: &str = "01017d00000094110000ffffff7fffffff7f0000dde5";
     /// Golden vector shared with the TypeScript implementation: cancelled after the alarm.
     const FALL_AFTER_ALARM_HEX: &str = "010100d2496b94110000072cdb20ea97711602007cbc";
+
+    #[test]
+    fn golden_fragments() {
+        // Fragment vectors from PROTOCOL.md, the same hex is tested in TypeScript.
+        for (packet, first, second) in [
+            (
+                FALL_HEX,
+                "00010100d2496b94110000072cdb20ea97711600",
+                "01001eda",
+            ),
+            (
+                STATUS_HEX,
+                "00010564d2496b1e0f0000ffffff7fffffff7f00",
+                "01000c77",
+            ),
+        ] {
+            let (a, b) = split(&hex_to_bytes(packet));
+            let hex = |x: &[u8]| x.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            assert_eq!(hex(&a), first);
+            assert_eq!(hex(&b), second);
+        }
+    }
+
+    #[test]
+    fn fragments_rejoin_to_the_packet() {
+        let packet = hex_to_bytes(FALL_AFTER_ALARM_HEX);
+        let (a, b) = split(&packet);
+        assert_eq!((a[0], b[0]), (0x00, 0x01));
+        let joined: Vec<u8> = a[1..].iter().chain(&b[1..]).copied().collect();
+        assert_eq!(joined, packet);
+        assert_ne!(a.len(), PACKET_LEN);
+        assert_ne!(b.len(), PACKET_LEN);
+    }
 
     fn hex_to_bytes(s: &str) -> [u8; PACKET_LEN] {
         assert_eq!(s.len(), PACKET_LEN * 2);

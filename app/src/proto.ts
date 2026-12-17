@@ -109,6 +109,54 @@ export function decode(bytes: Uint8Array): DecodeResult {
   };
 }
 
+// ----- Fallback mode at ATT MTU 23-24 (decision 2): one packet as two notifications -----
+// First fragment: 0x00 + packet bytes 0..19 (20 bytes). Second: 0x01 + bytes 19..22 (4 bytes).
+// A whole packet is always 22 bytes, so the length tells the modes apart.
+export const FIRST_FRAGMENT_LEN = 20;
+export const SECOND_FRAGMENT_LEN = 4;
+const FIRST_PART = FIRST_FRAGMENT_LEN - 1;
+
+export type JoinResult =
+  /** A whole packet, joined or as received; it still has to pass `decode`. */
+  | { kind: "bytes"; bytes: Uint8Array }
+  /** First fragment stored, waiting for the second. */
+  | { kind: "wait" }
+  /** A second fragment with no first one before it: dropped. */
+  | { kind: "orphan" };
+
+/**
+ * Joins the two fragments of the fallback mode. Anything that is not a fragment is passed on as it
+ * is (and drops a half-received packet). Halves of two different packets usually fail the CRC in
+ * `decode`, but CRC-16 misses about 1 in 65536 of them; the belt always restarts a record from the
+ * first fragment, so this needs a first fragment lost on the app side.
+ * Create one per connection or call `reset()` on disconnect.
+ */
+export class FragmentJoiner {
+  private first: Uint8Array | null = null;
+
+  feed(bytes: Uint8Array): JoinResult {
+    if (bytes.length === FIRST_FRAGMENT_LEN && bytes[0] === 0x00) {
+      this.first = bytes.slice(1); // copy: the browser may reuse the notification buffer
+      return { kind: "wait" };
+    }
+    if (bytes.length === SECOND_FRAGMENT_LEN && bytes[0] === 0x01) {
+      const first = this.first;
+      this.first = null;
+      if (first === null) return { kind: "orphan" };
+      const out = new Uint8Array(PACKET_LEN);
+      out.set(first, 0);
+      out.set(bytes.subarray(1), FIRST_PART);
+      return { kind: "bytes", bytes: out };
+    }
+    this.first = null;
+    return { kind: "bytes", bytes };
+  }
+
+  reset(): void {
+    this.first = null;
+  }
+}
+
 /** Encode (used by the simulator and tests). Throws RangeError if a field does not fit its width. */
 export function encode(p: Packet): Uint8Array {
   const out = new Uint8Array(PACKET_LEN);

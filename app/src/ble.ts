@@ -6,22 +6,25 @@
 //
 // OPEN QUESTIONS to agree with the firmware (firmware/core/PROTOCOL.md is the intended place):
 //  - The UUIDs below are PLACEHOLDERS, not agreed with anyone.
-//  - One 22-byte packet per notification is assumed. The default ATT MTU of 23 bytes leaves only 20 bytes
-//    of notification payload, so either MTU negotiation must give >= 25, or the firmware must split
-//    packets and this side must reassemble them. [НЕ ПРОВЕРЕНО] whether Chrome negotiates a larger MTU here.
+//  - One 22-byte packet per indication at ATT MTU >= 25. At the default MTU 23 the belt sends two
+//    fragments (decision 2) and FragmentJoiner puts them back together. [НЕ ПРОВЕРЕНО] whether Chrome
+//    negotiates a larger MTU, and that fragments arrive in order (expected on one ATT bearer).
+//  - The belt sends indications (decision 36): the phone's Bluetooth stack confirms each one;
+//    startNotifications() subscribes to indications as well [НЕ ПРОВЕРЕНО]. Nothing is written to the belt.
 //  - History readout (journal) and time sync are not implemented. The app only displays data.
-import { decode } from "./proto.ts";
+import { FragmentJoiner, decode } from "./proto.ts";
 import type { DecodeError, Packet } from "./proto.ts";
 
 // ----- PLACEHOLDER UUIDs: replace after agreeing with the firmware -----
 export const SERVICE_UUID = "ffffffff-0000-4000-8000-00000000a001"; // PLACEHOLDER
-export const EVENT_CHAR_UUID = "ffffffff-0000-4000-8000-00000000a002"; // PLACEHOLDER (notify, one 22-byte packet)
+export const EVENT_CHAR_UUID = "ffffffff-0000-4000-8000-00000000a002"; // PLACEHOLDER (indicate, packet or fragment)
 // -----------------------------------------------------------------------
 
 export interface BleHandlers {
   onPacket(packet: Packet): void;
-  /** Called for a notification that failed strict validation (length/version/type/crc). */
-  onInvalid?(error: DecodeError): void;
+  /** Called for a notification that failed strict validation (length/version/type/crc),
+   *  or for a second fragment that came without a first one. */
+  onInvalid?(error: DecodeError | "fragment"): void;
   onDisconnected?(): void;
 }
 
@@ -39,14 +42,23 @@ export async function connectBle(handlers: BleHandlers): Promise<BleConnection> 
   const bt = (globalThis as any).navigator?.bluetooth;
   if (!bt) throw new Error("Web Bluetooth недоступен в этом браузере");
   const device = await bt.requestDevice({ filters: [{ services: [SERVICE_UUID] }] });
-  device.addEventListener("gattserverdisconnected", () => handlers.onDisconnected?.());
+  const joiner = new FragmentJoiner();
+  device.addEventListener("gattserverdisconnected", () => {
+    joiner.reset();
+    handlers.onDisconnected?.();
+  });
   const server = await device.gatt.connect();
   const service = await server.getPrimaryService(SERVICE_UUID);
   const ch = await service.getCharacteristic(EVENT_CHAR_UUID);
   ch.addEventListener("characteristicvaluechanged", (ev: any) => {
     const dv: DataView = ev.target.value;
-    const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
-    const r = decode(bytes);
+    const joined = joiner.feed(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+    if (joined.kind === "wait") return;
+    if (joined.kind === "orphan") {
+      handlers.onInvalid?.("fragment");
+      return;
+    }
+    const r = decode(joined.bytes);
     if (r.ok) handlers.onPacket(r.packet);
     else handlers.onInvalid?.(r.error);
   });
