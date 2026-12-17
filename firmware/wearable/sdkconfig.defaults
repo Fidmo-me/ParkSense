@@ -3,3 +3,10 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=8000
 
 # FreeRTOS tick at 1000 Hz so 100 Hz IMU sampling timing is accurate.
 CONFIG_FREERTOS_HZ=1000
+
+# Flash size: a safe lower bound [NOT VERIFIED how much flash the bought XIAO has];
+# raise it after checking. The partition table with the event journal (partitions.csv)
+# is written by espflash (runner in .cargo/config.toml), not by ESP-IDF: ESP-IDF looks
+# for a custom table next to esp-idf-sys's generated project inside the target dir, and
+# sdkconfig values cannot point elsewhere without an absolute path.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y

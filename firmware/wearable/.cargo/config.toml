@@ -3,7 +3,8 @@ target = "xtensa-esp32s3-espidf"
 
 [target.xtensa-esp32s3-espidf]
 linker = "ldproxy"
-runner = "espflash flash --monitor"
+# espflash writes its own default partition table unless it is given ours.
+runner = "espflash flash --monitor --partition-table partitions.csv"
 rustflags = ["--cfg", "espidf_time64"]
 
 [unstable]
@@ -13,3 +14,7 @@ build-std = ["std", "panic_abort"]
 MCU = "esp32s3"
 # Keep ESP-IDF tools in one global folder instead of one copy per project.
 ESP_IDF_TOOLS_INSTALL_DIR = "global"
+# esp-idf-sys looks for sdkconfig.defaults in the folder above the target dir. With a short
+# CARGO_TARGET_DIR (C:\t on Windows) that is C:\, so the file was silently ignored.
+# relative = true makes the path absolute from this crate's folder.
+ESP_IDF_SDKCONFIG_DEFAULTS = { value = "sdkconfig.defaults", relative = true }

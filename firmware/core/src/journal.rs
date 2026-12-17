@@ -25,7 +25,8 @@
 //!  44  u32   bitwise complement of bytes 40..44
 //! ```
 //!
-//! Little-endian, like the BLE packet. Layout choices are the AI's, not a team decision yet.
+//! Little-endian, like the BLE packet. Layout proposed by the AI and approved by the team on
+//! 2026-12-17 (decision 35).
 
 use crate::modem::MIN_PLAUSIBLE_UNIX_S;
 use crate::proto::{PACKET_LEN, Packet, crc16_ccitt_false};

@@ -1,0 +1,12 @@
+# AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-17); the team must review it.
+# Partition table of the belt module. The "journal" partition holds the event journal
+# (decision 33, firmware/core/src/flashlog.rs): 16 KB = 4 sectors of 4096 bytes, about
+# 340 events; size confirmed in chat on 2026-12-17.
+# Everything fits in 4 MB, so it also works if the board has more flash than that.
+# SubType "undefined" (0x06): ESP-IDF allows it for own data, and espflash 4.x rejects
+# custom numeric data subtypes such as 0x40. The firmware finds the partition by its label.
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+factory,  app,  factory, 0x10000,  0x300000,
+journal,  data, undefined, 0x310000, 0x4000,
