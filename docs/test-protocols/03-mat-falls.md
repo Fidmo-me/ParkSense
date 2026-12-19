@@ -48,6 +48,8 @@
 date,commit_fw,model_version,participant_id,age_group,height_cm,weight_kg,belt_position,trial_no,type,direction,detected,detect_delay_ms,alarm_started,notes
 ```
 
+Итоги с 95% интервалами (Клоппер-Пирсон) считает утилита: `cargo run -p parksense-tools -- mat-summary tests/mat/mat_falls.csv` (написана ИИ, [НЕ ПРОВЕРЕНО командой]: тесты сверяют с таблицей README этой папки, которую тоже считал ИИ; при ревью ИИ дополнительно сравнил интервалы со `scipy.stats.beta` для n до 20000). Сохранять CSV как «CSV UTF-8 (разделитель запятая)» или скачивать из Google Sheets; заметки в одну строку. Интервал считает все попытки независимыми, а попытки одного человека зависимы, поэтому реальная неопределённость шире.
+
 `type`: `fall` или `adl_sit` или `adl_squat`. `detected`: 1 или 0. `age_group`: диапазон, не точный возраст. Рост и вес только если нужны для анализа и участник согласен.
 
 ## Критерии прохождения (как в плане)

@@ -1,7 +1,12 @@
 // AI-DRAFT: written by an AI assistant (Claude Code); the team must review it.
 //! Laptop utilities. Implemented: `verify-model <file.psml>` (validates a PSML model file with
-//! the same reader the firmware uses and prints its contents and size). Planned:
-//! `convert-dataset`, `parse-log`.
+//! the same reader the firmware uses and prints its contents and size) and
+//! `mat-summary <mat_falls.csv>` (totals of test protocol 03 with 95 % intervals).
+//! Planned: `convert-dataset`, `parse-log`.
+
+mod csv;
+mod mat;
+mod stats;
 
 use parksense_core::psml::{Dtype, Psml, PsmlError};
 use std::process::ExitCode;
@@ -51,8 +56,19 @@ fn describe(buf: &[u8]) -> Result<String, PsmlError> {
 
 /// Run with the arguments after the program name; returns the text to print and the exit code.
 fn run(args: &[String]) -> (String, u8) {
-    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>";
+    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>\n       parksense-tools mat-summary <mat_falls.csv>";
     match args {
+        [cmd, path] if cmd == "mat-summary" => match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (
+                format!("{path}: not UTF-8 text; save it as \"CSV UTF-8\""),
+                1,
+            ),
+            Err(e) => (format!("cannot read {path}: {e}"), 1),
+            Ok(text) => match mat::summary(&text) {
+                Ok(out) => (out, 0),
+                Err(e) => (format!("{path}: {e}"), 1),
+            },
+        },
         [cmd, path] if cmd == "verify-model" => match std::fs::read(path) {
             Err(e) => (format!("cannot read {path}: {e}"), 1),
             Ok(buf) => match describe(&buf) {
@@ -113,6 +129,25 @@ mod tests {
         assert_eq!(code, 2);
         let (_, code) = run(&["verify-model".to_string()]);
         assert_eq!(code, 2);
+        let (text, code) = run(&["mat-summary".to_string()]);
+        assert_eq!(code, 2);
+        assert!(text.contains("mat-summary"), "{text}");
+    }
+
+    #[test]
+    fn mat_summary_names_a_non_utf8_file() {
+        let dir = std::env::temp_dir().join(format!("mat-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cp1251.csv");
+        // "notes" header followed by Cyrillic text in cp1251, which is not valid UTF-8.
+        std::fs::write(&path, b"notes\n\xcf\xf0\xe8\xe2\xe5\xf2\n").unwrap();
+        let (text, code) = run(&["mat-summary".into(), path.display().to_string()]);
+        assert_eq!(code, 1);
+        assert!(
+            text.ends_with("not UTF-8 text; save it as \"CSV UTF-8\""),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

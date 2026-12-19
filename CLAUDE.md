@@ -13,7 +13,7 @@ Decisions log: `docs/decisions.md`. Team of three, ~8 h/week each.
 |---|---|---|
 | `firmware/core` | Hardware-independent logic (alarm, fall incident, BLE packet, modem AT layer, power rules, IMU scaling, windows, PSML reader), `no_std`, host-tested | Rust |
 | `firmware/wearable` | Belt module firmware, ESP32-S3, `esp-idf-svc`, **own workspace and `esp` toolchain** | Rust |
-| `tools` | Laptop utilities (`verify-model` works; dataset conversion and log parsing are planned) | Rust |
+| `tools` | Laptop utilities (`verify-model` and `mat-summary` work; dataset conversion and log parsing are planned) | Rust |
 | `ml` | Preprocessing, windowing, LOSO, metrics, model export | Python 3.12 |
 | `app` | PWA, zero dependencies, TS stripped by Node at build time | TypeScript |
 | `hardware/cad`, `hardware/sculta` | Belt enclosure drafts (OpenSCAD, Sculta) | |
