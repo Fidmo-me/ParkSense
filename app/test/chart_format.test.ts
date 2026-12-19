@@ -67,7 +67,12 @@ test("format: coordinates and texts", () => {
   assert.equal(packetTitle(PacketType.FALL_EVENT), "Событие: падение");
   assert.equal(packetTitle(99), "Неизвестный тип");
   const d = packetDetails({ version: 1, type: PacketType.STATUS, timestampS: 0, valueA: 3870, latE7: null, lonE7: null, valueB: 0 });
-  assert.equal(d, "заряд: 3.87 В, флаги: 0x0");
+  assert.equal(d, "заряд: 3.87 В, сеть: есть");
+  const status = (valueB: number) =>
+    packetDetails({ version: 1, type: PacketType.STATUS, timestampS: 0, valueA: 3870, latE7: null, lonE7: null, valueB });
+  assert.equal(status(1), "заряд: 3.87 В, сеть: нет регистрации");
+  assert.equal(status(2), "заряд: 3.87 В, сеть: неизвестно");
+  assert.equal(status(0x10), "заряд: 3.87 В, сеть: есть, другие флаги: 0x10");
 });
 
 const T0 = 1800000000;

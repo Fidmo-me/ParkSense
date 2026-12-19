@@ -25,13 +25,17 @@
 //! - the clock: event times are "unknown" and wait for the time (decision 34).
 
 use parksense_core::alarm::DEFAULT_COUNTDOWN_MS;
-use parksense_core::atlink::{classify, deliver};
+use parksense_core::atlink::{classify, deliver, Chunk};
 use parksense_core::delivery::Delivery;
 use parksense_core::falljournal::FallJournal;
 use parksense_core::flashlog::FlashLog;
 use parksense_core::incident::{Incident, Phase, Step, DEFAULT_CALL_CAP_MS};
 use parksense_core::modem::{Action, Event, FinalResult, SequenceConfig};
 use parksense_core::modemsupply::{ModemSupply, SupplyState};
+use parksense_core::netcheck::{NetCheck, Network, ANSWER_WAIT_MS};
+
+// A registration query open when a fall starts must be over before the sequence owns the line.
+const _: () = assert!(DEFAULT_COUNTDOWN_MS as u64 > ANSWER_WAIT_MS + 5_000);
 use std::time::{Duration, Instant};
 
 use crate::alert::Alert;
@@ -68,6 +72,8 @@ pub struct FallLoop {
     started: Instant,
     /// A charger was connected at the last [`FallLoop::poll`].
     charging: bool,
+    /// Network registration check (decision 44).
+    net: NetCheck,
 }
 
 impl FallLoop {
@@ -90,6 +96,7 @@ impl FallLoop {
             supply: ModemSupply::new(),
             started: now,
             charging: false,
+            net: NetCheck::new(),
         }
     }
 
@@ -124,6 +131,11 @@ impl FallLoop {
                 false
             }
         }
+    }
+
+    /// Last registration check; `None` when this build has no modem (decision 44).
+    pub fn network(&self) -> Option<Network> {
+        self.modem.as_ref().map(|_| self.net.network())
     }
 
     /// A fall incident (countdown, SMS, call or GPS) is running.
@@ -164,17 +176,30 @@ impl FallLoop {
             let busy = matches!(self.incident.phase(), Phase::Emergency | Phase::CallOpen);
             let was = self.supply.state();
             modem.apply(self.supply.tick(ms, charging, self.incident.active(), busy));
+            let ready = self.supply.state() == SupplyState::Ready;
+            let net_was = self.net.network();
+            if let Some(q) = self.net.tick(ms, ready, !self.incident.active()) {
+                modem.query(q);
+            }
             let incident = &mut self.incident;
             let supply = &mut self.supply;
+            let net = &mut self.net;
             modem.read(|chunk| {
                 if busy {
                     steps.push(deliver(incident, chunk));
-                } else if classify(chunk) == Some(Event::Final(FinalResult::Ok)) {
-                    // A probe answer, or the `OK` to `gnss_off` (ignored unless booting).
+                    return;
+                }
+                if let Chunk::Line(line) = chunk {
+                    net.line(line, ms);
+                }
+                if classify(chunk) == Some(Event::Final(FinalResult::Ok)) {
+                    // A probe answer (counts only while booting), a registration answer or
+                    // the `OK` to `gnss_off`.
                     supply.answered();
                 }
             });
             log_supply(was, self.supply.state());
+            log_network(net_was, self.net.network());
         }
         for step in steps.drain(..) {
             ok &= self.after(journal, delivery, step, now_s, now);
@@ -269,6 +294,20 @@ impl FallLoop {
                 }
             }
         }
+    }
+}
+
+/// Log a change of the registration check result.
+fn log_network(was: Network, now: Network) {
+    if was == now {
+        return;
+    }
+    match now {
+        Network::Registered => log::info!("modem: registered in the network (SMS not guaranteed)"),
+        Network::NotRegistered => {
+            log::warn!("modem: NOT registered in the network, an SMS would probably not leave")
+        }
+        Network::Unknown => log::info!("modem: network state unknown"),
     }
 }
 

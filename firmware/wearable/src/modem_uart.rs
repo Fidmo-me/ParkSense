@@ -32,8 +32,12 @@
 //!   `SequenceConfig`, new falls are ignored meanwhile.
 
 use parksense_core::atlink::{encode, Chunk, LineSplitter, DEFAULT_SMS_TEXTS};
-use parksense_core::modem::{echo_off, gnss_power, Command, PhoneNumber, Position, SMS_CANCEL};
+use parksense_core::modem::{
+    cs_registration, echo_off, eps_registration, gnss_power, Command, PhoneNumber, Position,
+    SMS_CANCEL,
+};
 use parksense_core::modemsupply::SupplyOut;
+use parksense_core::netcheck::Query;
 
 use esp_idf_svc::hal::delay::NON_BLOCK;
 use esp_idf_svc::hal::gpio::{AnyIOPin, Level, Output, Pin, PinDriver};
@@ -244,6 +248,23 @@ impl ModemPort {
         let bytes = encode(&mut buf, cmd, self.to, &DEFAULT_SMS_TEXTS, position)
             .map_err(SendError::Encode)?;
         self.write_all(bytes)
+    }
+
+    /// Ask for the network registration (decision 44); the answer comes through
+    /// [`ModemPort::read`] and goes to `parksense_core::netcheck::NetCheck::line`.
+    pub fn query(&mut self, q: Query) {
+        let mut buf = [0u8; 12];
+        let bytes = match q {
+            Query::Creg => cs_registration(&mut buf),
+            Query::Cereg => eps_registration(&mut buf),
+        };
+        let result = match bytes {
+            Ok(bytes) => self.write_all(bytes),
+            Err(e) => Err(SendError::Encode(e)),
+        };
+        if let Err(e) = result {
+            log::error!("modem: cannot ask for registration: {e:?}");
+        }
     }
 
     /// Switch GNSS off after the sequence (it never does that itself). The `OK` arrives when no

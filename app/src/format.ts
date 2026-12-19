@@ -39,6 +39,13 @@ function durationAndPlace(p: Packet): string {
   return `Длительность ${(p.valueA / 1000).toFixed(1)} с, ${formatCoords(p.latE7, p.lonE7)}`;
 }
 
+/** Network bits of STATUS value_b (decision 44): bit 0 "not registered", bit 1 "unknown". */
+function networkText(flags: number): string {
+  const net = flags & 1 ? "сеть: нет регистрации" : flags & 2 ? "сеть: неизвестно" : "сеть: есть";
+  const rest = flags & ~3;
+  return rest ? `${net}, другие флаги: 0x${rest.toString(16)}` : net;
+}
+
 export function packetDetails(p: Packet): string {
   switch (p.type) {
     case PacketType.FALL_EVENT:
@@ -46,7 +53,7 @@ export function packetDetails(p: Packet): string {
     case PacketType.FOG_EVENT:
       return durationAndPlace(p);
     case PacketType.STATUS:
-      return `заряд: ${(p.valueA / 1000).toFixed(2)} В, флаги: 0x${p.valueB.toString(16)}`;
+      return `заряд: ${(p.valueA / 1000).toFixed(2)} В, ${networkText(p.valueB)}`;
     default:
       return "";
   }

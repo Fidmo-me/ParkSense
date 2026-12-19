@@ -1,11 +1,11 @@
 // AI-DRAFT: written by an AI assistant (Claude Code; boot smoke test 2026-12-07, journal and BLE delivery
-// 2026-12-17..19, fall incident loop and watchdog 2026-12-19, battery STATUS and charger interlock 2026-12-19); the team
+// 2026-12-17..19, fall incident loop and watchdog 2026-12-19, battery STATUS and charger interlock 2026-12-19, network check 2026-12-20); the team
 // must review it.
 use parksense_core::alarm::{Alarm, AlarmState, DEFAULT_COUNTDOWN_MS};
 use parksense_core::blelink::{BleLink, LinkEvent};
 use parksense_core::delivery::{Delivery, Outgoing};
 use parksense_core::flashlog::FlashLog;
-use parksense_core::status::{status_packet, StatusTimer};
+use parksense_core::status::{network_flags, status_packet, StatusTimer};
 use parksense_core::timewait::DEFAULT_WAIT_S;
 use parksense_wearable::alert::Alert;
 use parksense_wearable::ble::{BleMsg, BleServer};
@@ -143,6 +143,7 @@ fn main() {
     }
     // STATUS for the app: on subscribe, then every 30 min (decision 43).
     let mut status_timer = StatusTimer::new();
+    let mut sent_flags = None;
     if cfg!(feature = "fake-fall-button") {
         log::warn!("test build: the button fakes a fall while nothing runs");
     }
@@ -217,6 +218,11 @@ fn main() {
                 _ => {}
             }
         }
+        let flags = network_flags(fall.network());
+        if sent_flags.is_some_and(|f| f != flags) {
+            // The network state changed since the last STATUS: show it now, not in 30 min.
+            status_timer.soon(now_s);
+        }
         if status_timer.due(link.subscribed(), now_s) {
             // Not during a fall alarm: buzzer, motor and modem pull the battery down and the app
             // would show a false low battery. A failed read is retried too (in a minute).
@@ -227,9 +233,10 @@ fn main() {
             };
             match mv {
                 Some(mv) => {
-                    log::info!("power: battery {mv} mV, STATUS queued");
-                    delivery.queue_status(status_packet(mv, now_s, None));
+                    log::info!("power: battery {mv} mV, flags 0x{flags:x}, STATUS queued");
+                    delivery.queue_status(status_packet(mv, flags, now_s, None));
                     status_timer.done(now_s);
+                    sent_flags = Some(flags);
                 }
                 _ => status_timer.retry(now_s),
             }
