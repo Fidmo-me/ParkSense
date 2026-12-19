@@ -3,9 +3,11 @@
 //! the same reader the firmware uses and prints its contents and size) and
 //! `mat-summary <mat_falls.csv>` (totals of test protocol 03 with 95 % intervals),
 //! `latency-summary <call_latency.csv>` (fall-to-SMS totals of test protocol 05).
+//! `false-alarm-summary <daily.csv>` (false alarm rate of test protocol 04).
 //! Planned: `convert-dataset`, `parse-log`.
 
 mod csv;
+mod falsealarm;
 mod latency;
 mod mat;
 mod stats;
@@ -73,10 +75,11 @@ fn csv_report(path: &str, summary: fn(&str) -> Result<String, String>) -> (Strin
 
 /// Run with the arguments after the program name; returns the text to print and the exit code.
 fn run(args: &[String]) -> (String, u8) {
-    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>\n       parksense-tools mat-summary <mat_falls.csv>\n       parksense-tools latency-summary <call_latency.csv>";
+    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>\n       parksense-tools mat-summary <mat_falls.csv>\n       parksense-tools latency-summary <call_latency.csv>\n       parksense-tools false-alarm-summary <daily.csv>";
     match args {
         [cmd, path] if cmd == "mat-summary" => csv_report(path, mat::summary),
         [cmd, path] if cmd == "latency-summary" => csv_report(path, latency::summary),
+        [cmd, path] if cmd == "false-alarm-summary" => csv_report(path, falsealarm::summary),
         [cmd, path] if cmd == "verify-model" => match std::fs::read(path) {
             Err(e) => (format!("cannot read {path}: {e}"), 1),
             Ok(buf) => match describe(&buf) {
@@ -143,6 +146,7 @@ mod tests {
         let (text, code) = run(&["latency-summary".to_string()]);
         assert_eq!(code, 2);
         assert!(text.contains("latency-summary"), "{text}");
+        assert!(text.contains("false-alarm-summary"), "{text}");
     }
 
     #[test]
