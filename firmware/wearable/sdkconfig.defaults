@@ -10,3 +10,17 @@ CONFIG_FREERTOS_HZ=1000
 # for a custom table next to esp-idf-sys's generated project inside the target dir, and
 # sdkconfig values cannot point elsewhere without an absolute path.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# BLE GATT server for event delivery (decision 36). esp-idf-svc compiles its `bt` module only
+# with Bluedroid; BLE is on by default once Bluedroid is enabled.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+CONFIG_BT_BLE_ENABLED=y
+# esp-idf-svc advertises with the BLE 4.2 API (esp_ble_gap_config_adv_data). On the ESP32-S3
+# ESP-IDF enables BLE 5.0 instead by default, and the two cannot be on together (Kconfig help of
+# BT_BLE_42_FEATURES_SUPPORTED). Legacy advertising works with every phone.
+CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
+# CONFIG_BT_BLE_50_FEATURES_SUPPORTED is not set
+# Our GATT callback runs on the Bluetooth BTC task (default stack 3072 bytes) and builds a
+# GattResponse (about 600 bytes) plus log formatting on it.
+CONFIG_BT_BTC_TASK_STACK_SIZE=4096

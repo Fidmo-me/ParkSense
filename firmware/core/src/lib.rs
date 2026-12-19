@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod alarm;
+pub mod blelink;
 pub mod delivery;
 pub mod flashlog;
 pub mod imu;

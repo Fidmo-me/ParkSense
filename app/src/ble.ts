@@ -10,7 +10,8 @@
 //    fragments (decision 2) and FragmentJoiner puts them back together. [НЕ ПРОВЕРЕНО] whether Chrome
 //    negotiates a larger MTU, and that fragments arrive in order (expected on one ATT bearer).
 //  - The belt sends indications (decision 36): the phone's Bluetooth stack confirms each one;
-//    startNotifications() subscribes to indications as well [НЕ ПРОВЕРЕНО]. Nothing is written to the belt.
+//    startNotifications() subscribes to indications as well [НЕ ПРОВЕРЕНО]. The only write to the belt is
+//    the standard CCCD subscription done by startNotifications(); the app sends no commands or data.
 //  - History readout (journal) and time sync are not implemented. The app only displays data.
 import { FragmentJoiner, decode } from "./proto.ts";
 import type { DecodeError, Packet } from "./proto.ts";

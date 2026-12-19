@@ -1,4 +1,5 @@
 // AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-17); the team must review it.
 //! Belt module code shared by the firmware (`main.rs`) and the on-board checks (`examples/`).
 
+pub mod ble;
 pub mod journal_flash;
