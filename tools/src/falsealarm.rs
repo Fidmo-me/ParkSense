@@ -488,6 +488,7 @@ notes\n";
             s.contains("4.00 h = 1.00 (point estimate within the target)"),
             "{s}"
         );
+        assert!(s.contains("explain the cause"), "{s}");
     }
 
     #[test]
