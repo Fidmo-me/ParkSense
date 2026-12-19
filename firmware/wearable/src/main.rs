@@ -1,13 +1,15 @@
 // AI-DRAFT: written by an AI assistant (Claude Code; boot smoke test 2026-12-07, journal and BLE delivery
-// 2026-12-17..19); the team must review it.
+// 2026-12-17..19, fall incident loop 2026-12-19); the team must review it.
 use parksense_core::alarm::{Alarm, AlarmState, DEFAULT_COUNTDOWN_MS};
 use parksense_core::blelink::{BleLink, LinkEvent};
 use parksense_core::delivery::{Delivery, Outgoing};
 use parksense_core::flashlog::FlashLog;
 use parksense_core::timewait::DEFAULT_WAIT_S;
 use parksense_wearable::ble::{BleMsg, BleServer};
+use parksense_wearable::fall::FallLoop;
 use parksense_wearable::journal_flash::PartitionFlash;
 
+use esp_idf_svc::hal::gpio::{PinDriver, Pull};
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys::{EspError, ESP_ERR_INVALID_STATE};
@@ -17,7 +19,8 @@ use std::time::{Duration, Instant};
 const WAIT_SLOTS: usize = 8;
 /// Main loop period.
 const LOOP_PAUSE: Duration = Duration::from_millis(50);
-/// Pause after a flash or Bluetooth error, so a stuck error does not spin the loop.
+/// Pause of the delivery after a flash or Bluetooth error, so a stuck error does not spin it.
+/// The loop itself keeps its pace: the "I'm OK" button must not wait.
 const ERROR_PAUSE: Duration = Duration::from_secs(1);
 
 fn main() {
@@ -77,10 +80,35 @@ fn main() {
     // The indication sent and not answered yet, with its connection.
     let mut sent: Option<(u16, Outgoing)> = None;
 
+    // "I'm OK" button. [Prototype] The BOOT button (GPIO0 on ESP32-S3 DevKit boards, pressed =
+    // low; NOT VERIFIED on our board) until the arcade button gets its pin.
+    let button = match PinDriver::input(peripherals.pins.gpio0, Pull::Up) {
+        Ok(pin) => Some(pin),
+        Err(e) => {
+            log::error!("button: cannot set up: {e:?}");
+            None
+        }
+    };
+    let mut was_down = false;
+    let mut fall = FallLoop::new(Instant::now());
+    if cfg!(feature = "fake-fall-button") {
+        log::warn!("test build: the button fakes a fall while nothing runs");
+    }
+
+    // No delivery before this moment (after an error).
+    let mut deliver_at = Instant::now();
+
     loop {
-        let mut pause = LOOP_PAUSE;
+        let now_s = started.elapsed().as_secs() as u32;
+
+        // The fall incident first, so a new record can go out in the same pass.
+        let down = button.as_ref().is_some_and(|b| b.is_low());
+        let pressed = down && !was_down;
+        was_down = down;
+        fall.poll(&mut journal, &mut delivery, now_s, pressed);
+
         let Some(ble) = &ble else {
-            std::thread::sleep(pause);
+            std::thread::sleep(LOOP_PAUSE);
             continue;
         };
         // Drain the channel even without a journal, so it does not grow.
@@ -100,11 +128,11 @@ fn main() {
                     };
                     if let Err(e) = delivery.confirmed(journal, &out, ok) {
                         log::error!("delivery: cannot mark sent: {e:?}");
-                        pause = ERROR_PAUSE;
+                        deliver_at = Instant::now() + ERROR_PAUSE;
                     }
                     if !ok {
                         // The phone refused it; `Delivery` resends, but not at loop speed.
-                        pause = ERROR_PAUSE;
+                        deliver_at = Instant::now() + ERROR_PAUSE;
                     }
                 }
                 BleMsg::Disconnected(conn) if sent.is_some_and(|(c, _)| c == conn) => sent = None,
@@ -112,9 +140,8 @@ fn main() {
             }
         }
 
-        if let Some(journal) = journal.as_mut() {
+        if let Some(journal) = journal.as_mut().filter(|_| Instant::now() >= deliver_at) {
             // No clock source yet: the belt does not know the time (`unix_now` is None).
-            let now_s = started.elapsed().as_secs() as u32;
             match delivery.poll(journal, now_s, None) {
                 Ok(Some(out)) if sent.is_some() => {
                     // `Delivery` gave up waiting for the answer (CONFIRM_TIMEOUT_S), but the
@@ -133,7 +160,7 @@ fn main() {
                         link.apply(LinkEvent::Disconnected { conn });
                         delivery.set_link(link.subscribed(), link.mtu());
                     }
-                    pause = ERROR_PAUSE;
+                    deliver_at = Instant::now() + ERROR_PAUSE;
                 }
                 Ok(Some(out)) => {
                     let result = match link.conn() {
@@ -147,17 +174,17 @@ fn main() {
                             log::error!("ble: indicate failed: {e:?}");
                             // Give the record back: it goes again on a later poll.
                             let _ = delivery.confirmed(journal, &out, false);
-                            pause = ERROR_PAUSE;
+                            deliver_at = Instant::now() + ERROR_PAUSE;
                         }
                     }
                 }
                 Ok(None) => {}
                 Err(e) => {
                     log::error!("delivery: {e:?}");
-                    pause = ERROR_PAUSE;
+                    deliver_at = Instant::now() + ERROR_PAUSE;
                 }
             }
         }
-        std::thread::sleep(pause);
+        std::thread::sleep(LOOP_PAUSE);
     }
 }

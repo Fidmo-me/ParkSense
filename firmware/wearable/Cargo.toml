@@ -17,6 +17,11 @@ opt-level = "s"
 debug = true
 opt-level = "z"
 
+[features]
+# Bench test only: the button pressed while nothing runs acts as a detected fall (no detector
+# yet, rule A3.3). Never ship it.
+fake-fall-button = []
+
 [dependencies]
 log = "0.4"
 esp-idf-svc = "0.54"

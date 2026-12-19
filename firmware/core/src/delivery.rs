@@ -208,6 +208,15 @@ impl<const N: usize> Delivery<N> {
         Ok(seq)
     }
 
+    /// Stop holding back draft `seq`: its final record will never be stored, so the draft goes
+    /// out like any record ("outcome unknown"). Does nothing if another draft is held.
+    pub fn release_draft(&mut self, seq: u32) {
+        if self.draft == Some(seq) {
+            self.draft = None;
+            self.idle = false;
+        }
+    }
+
     /// Report the link state: the app subscribed to indications and the negotiated ATT MTU.
     /// Any change restarts the record being sent. A lost link drops the indication in flight;
     /// a new MTU on the same link keeps waiting for its answer, because the stack allows only one
@@ -419,6 +428,36 @@ mod tests {
         assert_eq!(out.seq, b);
         d.confirmed(&mut log, &out, true).unwrap();
         assert_eq!(d.poll(&mut log, 5, None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_released_draft_goes_out_even_when_delivery_was_idle() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        assert_eq!(d.poll(&mut log, 2, None).unwrap(), None); // now idle
+        d.release_draft(a);
+        let out = d.poll(&mut log, 3, None).unwrap().unwrap();
+        assert_eq!(out.seq, a);
+    }
+
+    #[test]
+    fn releasing_an_older_draft_keeps_the_newer_one_held() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        let b = d
+            .record_draft(&mut log, 5, fall(5, Some(UNIX + 4)))
+            .unwrap();
+        let out = d.poll(&mut log, 6, None).unwrap().unwrap();
+        assert_eq!(out.seq, a, "the newer draft released the older one");
+        d.confirmed(&mut log, &out, true).unwrap();
+        d.release_draft(a);
+        assert_eq!(
+            d.poll(&mut log, 7, None).unwrap(),
+            None,
+            "draft {b} must stay held"
+        );
     }
 
     #[test]

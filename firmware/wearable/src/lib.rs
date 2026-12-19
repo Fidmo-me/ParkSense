@@ -2,4 +2,5 @@
 //! Belt module code shared by the firmware (`main.rs`) and the on-board checks (`examples/`).
 
 pub mod ble;
+pub mod fall;
 pub mod journal_flash;
