@@ -6,6 +6,7 @@
 pub mod alarm;
 pub mod blelink;
 pub mod delivery;
+pub mod fallrecord;
 pub mod flashlog;
 pub mod imu;
 pub mod incident;
