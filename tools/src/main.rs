@@ -7,7 +7,7 @@
 //! `gps-summary <gps_fixes.csv>` (position error and time to first fix of test protocol 06),
 //! `battery-summary <summary.csv>` (runtime per load mode of test protocol 07),
 //! `read-journal <journal.bin>` (the event journal from a copy of the belt's flash partition).
-//! Planned: `convert-dataset`.
+//! Datasets are converted in `ml/` (Python), not here (decision 45).
 
 mod battery;
 mod csv;
