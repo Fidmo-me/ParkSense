@@ -24,7 +24,7 @@
 //! [`Incident::tick`], modem lines through [`Incident::modem_event`].
 
 use crate::alarm::{Alarm, AlarmState};
-use crate::modem::{Action, Command, EmergencySequence, Event, SequenceConfig, State};
+use crate::modem::{Action, Command, EmergencySequence, Event, Position, SequenceConfig, State};
 use crate::proto::FallCancel;
 
 /// Decision 29: the incident stays open at most 10 minutes after the sequence finished while the
@@ -121,6 +121,12 @@ impl Incident {
     /// Step of the emergency sequence (for the log).
     pub fn sequence_state(&self) -> State {
         self.seq.state()
+    }
+
+    /// Last GNSS fix of the emergency sequence; pass it to
+    /// [`atlink::encode`](crate::atlink::encode) when building an SMS body.
+    pub fn position(&self) -> Option<Position> {
+        self.seq.position()
     }
 
     /// `value_b` of the fall packet for the app (decision 31). `None` before the first fall and

@@ -8,15 +8,16 @@
 //!
 //! [Prototype] Still missing, so this only logs:
 //! - buzzer, vibration and LED for the countdown;
-//! - the modem driver: every AT command is answered with a timeout at once, as if the modem never
-//!   replied, so the sequence ends without SMS or call. GNSS follow-up polls are off
-//!   (`followup_max_polls: 0`), else a bench fall would stay open about 5 minutes. A press after
-//!   the countdown is recorded as "cancelled after the alarm" (the call was attempted), though
-//!   nothing went out;
+//! - without a modem (no number at build time, see `modem_uart`) every AT command is answered
+//!   with a timeout at once, as if the modem never replied, so the sequence ends without SMS or
+//!   call. GNSS follow-up polls are then off (`followup_max_polls: 0`), else a bench fall would
+//!   stay open about 5 minutes. A press after the countdown is recorded as "cancelled after the
+//!   alarm" (the call was attempted), though nothing went out;
 //! - the charger sense (decision 24): the belt assumes it is not on charge;
 //! - the clock: event times are "unknown" and wait for the time (decision 34).
 
 use parksense_core::alarm::DEFAULT_COUNTDOWN_MS;
+use parksense_core::atlink::deliver;
 use parksense_core::delivery::Delivery;
 use parksense_core::falljournal::FallJournal;
 use parksense_core::flashlog::FlashLog;
@@ -25,6 +26,7 @@ use parksense_core::modem::{Action, Event, SequenceConfig};
 use std::time::{Duration, Instant};
 
 use crate::journal_flash::PartitionFlash;
+use crate::modem_uart::ModemPort;
 
 #[cfg(all(feature = "fake-fall-button", not(debug_assertions)))]
 compile_error!("fake-fall-button is for bench tests: not in a release build");
@@ -40,7 +42,11 @@ pub struct FallLoop {
     incident: Incident,
     record: FallJournal,
     last_tick: Instant,
-    /// The modem event due and when (stands in for the modem driver).
+    /// The modem, if it opened.
+    modem: Option<ModemPort>,
+    /// Steps from modem lines this pass (kept to reuse the allocation).
+    steps: Vec<Step>,
+    /// The timeout or delay event due and when.
     modem_due: Option<(Instant, Event)>,
     /// No flash retry of the final record before this moment.
     retry_at: Instant,
@@ -48,19 +54,18 @@ pub struct FallLoop {
 
 impl FallLoop {
     /// Nothing running.
-    pub fn new(now: Instant) -> Self {
+    pub fn new(now: Instant, modem: Option<ModemPort>) -> Self {
+        let mut seq = SequenceConfig::default();
+        if modem.is_none() {
+            // Nothing to wait for (see the module docs).
+            seq.followup_max_polls = 0;
+        }
         Self {
-            incident: Incident::new(
-                DEFAULT_COUNTDOWN_MS,
-                SequenceConfig {
-                    // No modem driver yet: nothing to wait for (see the module docs).
-                    followup_max_polls: 0,
-                    ..SequenceConfig::default()
-                },
-                DEFAULT_CALL_CAP_MS,
-            ),
+            incident: Incident::new(DEFAULT_COUNTDOWN_MS, seq, DEFAULT_CALL_CAP_MS),
             record: FallJournal::new(),
             last_tick: now,
+            modem,
+            steps: Vec::new(),
             modem_due: None,
             retry_at: now,
         }
@@ -113,6 +118,16 @@ impl FallLoop {
                 ok &= self.after(journal, delivery, step, now_s, now);
             }
         }
+
+        let mut steps = core::mem::take(&mut self.steps);
+        if let Some(modem) = self.modem.as_mut() {
+            let incident = &mut self.incident;
+            modem.read(|chunk| steps.push(deliver(incident, chunk)));
+        }
+        for step in steps.drain(..) {
+            ok &= self.after(journal, delivery, step, now_s, now);
+        }
+        self.steps = steps;
 
         if let Some((due, event)) = self.modem_due {
             if now >= due {
@@ -168,9 +183,23 @@ impl FallLoop {
                 log::info!("fall: cancelled in time");
                 self.modem_due = None;
             }
-            Step::Modem(Action::Send { cmd, .. }) => {
-                log::warn!("modem: no driver yet, {cmd:?} not sent");
-                self.modem_due = Some((now, Event::Timeout));
+            Step::Modem(Action::Send { cmd, timeout_ms }) => {
+                let position = self.incident.position();
+                let due = match self.modem.as_mut().map(|m| m.send(cmd, position)) {
+                    Some(Ok(())) => {
+                        log::info!("modem: -> {cmd:?}");
+                        now + Duration::from_millis(u64::from(timeout_ms))
+                    }
+                    Some(Err(e)) => {
+                        log::error!("modem: {cmd:?} not sent: {e:?}");
+                        now
+                    }
+                    None => {
+                        log::warn!("modem: off, {cmd:?} not sent");
+                        now
+                    }
+                };
+                self.modem_due = Some((due, Event::Timeout));
             }
             Step::Modem(Action::Wait { ms }) => {
                 self.modem_due = Some((
@@ -181,6 +210,9 @@ impl FallLoop {
             Step::Modem(Action::Finished(outcome)) => {
                 log::info!("fall: emergency sequence over: {outcome:?}");
                 self.modem_due = None;
+                if let Some(modem) = self.modem.as_mut() {
+                    modem.gnss_off();
+                }
             }
         }
     }

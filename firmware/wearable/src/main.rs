@@ -8,6 +8,7 @@ use parksense_core::timewait::DEFAULT_WAIT_S;
 use parksense_wearable::ble::{BleMsg, BleServer};
 use parksense_wearable::fall::FallLoop;
 use parksense_wearable::journal_flash::PartitionFlash;
+use parksense_wearable::modem_uart::ModemPort;
 
 use esp_idf_svc::hal::gpio::{PinDriver, Pull};
 use esp_idf_svc::hal::peripherals::Peripherals;
@@ -90,7 +91,13 @@ fn main() {
         }
     };
     let mut was_down = false;
-    let mut fall = FallLoop::new(Instant::now());
+    // [Prototype] Modem pins are placeholders, see `modem_uart`. NOT VERIFIED on our board.
+    let modem = ModemPort::open(
+        peripherals.uart1,
+        peripherals.pins.gpio17.into(),
+        peripherals.pins.gpio18.into(),
+    );
+    let mut fall = FallLoop::new(Instant::now(), modem);
     if cfg!(feature = "fake-fall-button") {
         log::warn!("test build: the button fakes a fall while nothing runs");
     }

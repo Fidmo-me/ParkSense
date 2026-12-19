@@ -4,3 +4,4 @@
 pub mod ble;
 pub mod fall;
 pub mod journal_flash;
+pub mod modem_uart;
