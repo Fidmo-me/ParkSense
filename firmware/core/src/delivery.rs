@@ -16,7 +16,11 @@
 //!   each its own indication; the record is marked sent only after both are confirmed, and any
 //!   failure, timeout or link change restarts it from the first fragment;
 //! - unsent records from an earlier power-on go at once as "time unknown": their uptime belongs
-//!   to another power-on and cannot be backfilled.
+//!   to another power-on and cannot be backfilled;
+//! - a STATUS packet ([`Delivery::queue_status`], decision 43) is not a journal record: it goes
+//!   before the next record, follows the same one-in-flight and fragment rules, and is dropped
+//!   on a link loss. It still needs a working journal: `poll` returns a flash error before it
+//!   gets to the STATUS.
 //!
 //! Flash errors are returned to the caller, nothing is lost:
 //! - a failed `mark_sent` leaves the record unsent, so it goes out again. The app gets the same
@@ -66,8 +70,11 @@ pub enum Part {
 /// One indication to send.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outgoing {
+    /// Journal sequence number; 0 for a STATUS packet (`status`).
     pub seq: u32,
     pub part: Part,
+    /// A STATUS packet queued with [`Delivery::queue_status`], not a journal record.
+    pub status: bool,
     buf: [u8; PACKET_LEN],
     len: usize,
 }
@@ -79,6 +86,7 @@ impl Outgoing {
         Self {
             seq,
             part,
+            status: false,
             buf,
             len: bytes.len(),
         }
@@ -101,6 +109,7 @@ enum Link {
 struct InFlight {
     seq: u32,
     part: Part,
+    status: bool,
     since_s: u32,
 }
 
@@ -121,9 +130,15 @@ pub struct Delivery<const N: usize> {
     /// first and sends nothing until it succeeds, so the draft stays held back.
     dead_draft: Option<u32>,
     /// The last scan found nothing to send and no record changed since: skip the next scan.
-    /// Only `record` and released waits change what a scan can find. Always `false` while
-    /// something is in flight, because only an empty scan sets it.
+    /// Only `record` and released waits change what a scan can find. Never `true` while a
+    /// record is in flight, because only an empty scan sets it (a STATUS may be in flight).
     idle: bool,
+    /// STATUS packet waiting to go (only the latest is kept, it never touches the journal).
+    status: Option<Packet>,
+    /// The first fragment of `status` was confirmed; its second fragment goes next.
+    status_second: bool,
+    /// STATUS queued while `status` was in flight: replaces it once that one is answered.
+    status_next: Option<Packet>,
 }
 
 impl<const N: usize> Delivery<N> {
@@ -140,6 +155,22 @@ impl<const N: usize> Delivery<N> {
             draft: None,
             dead_draft: None,
             idle: false,
+            status: None,
+            status_second: false,
+            status_next: None,
+        }
+    }
+
+    /// Queue a STATUS packet (battery and flags) to indicate without storing it in the journal
+    /// (decision 43): it goes before the next journal record and replaces a STATUS that has not
+    /// gone yet. A lost link drops it, a newer reading is queued on the next connection.
+    pub fn queue_status(&mut self, packet: Packet) {
+        if matches!(self.in_flight, Some(f) if f.status) {
+            // Swapping it now would mix the answer to the old one with the new packet.
+            self.status_next = Some(packet);
+        } else {
+            self.status = Some(packet);
+            self.status_second = false;
         }
     }
 
@@ -230,8 +261,11 @@ impl<const N: usize> Delivery<N> {
         };
         if link != self.link {
             self.second_due = None;
+            self.status_second = false;
             if link == Link::Down {
                 self.in_flight = None;
+                self.status = None;
+                self.status_next = None;
             }
         }
         self.link = link;
@@ -285,6 +319,29 @@ impl<const N: usize> Delivery<N> {
                 Err(e) => return Err(e),
             }
         }
+        if let Some(packet) = self.status {
+            let bytes = packet.encode();
+            let (first, second) = split(&bytes);
+            let out = if self.status_second {
+                self.status_second = false;
+                Outgoing::new(0, Part::Second, &second)
+            } else if self.link == Link::Whole {
+                Outgoing::new(0, Part::Whole, &bytes)
+            } else {
+                Outgoing::new(0, Part::First, &first)
+            };
+            let out = Outgoing {
+                status: true,
+                ..out
+            };
+            self.in_flight = Some(InFlight {
+                seq: 0,
+                part: out.part,
+                status: true,
+                since_s: now_s,
+            });
+            return Ok(Some(out));
+        }
         if self.idle {
             return Ok(None);
         }
@@ -319,10 +376,25 @@ impl<const N: usize> Delivery<N> {
         sent: &Outgoing,
         ok: bool,
     ) -> Result<(), Error<F::Error>> {
-        if !matches!(self.in_flight, Some(f) if f.seq == sent.seq && f.part == sent.part) {
+        if !matches!(self.in_flight,
+            Some(f) if f.seq == sent.seq && f.part == sent.part && f.status == sent.status)
+        {
             return Ok(());
         }
         self.in_flight = None;
+        if sent.status {
+            if let Some(next) = self.status_next.take() {
+                // A newer STATUS came meanwhile: it starts over, whatever the answer was.
+                self.status = Some(next);
+                self.status_second = false;
+            } else if ok && sent.part == Part::First && self.link == Link::Fragments {
+                self.status_second = true;
+            } else if ok && sent.part != Part::First {
+                self.status = None;
+            }
+            // A refused STATUS or fragment stays queued and restarts from the first fragment.
+            return Ok(());
+        }
         // After an MTU change the record goes again whole, not as a second fragment.
         if ok && sent.part == Part::First && self.link == Link::Fragments {
             self.second_due = Some(sent.seq);
@@ -353,6 +425,7 @@ impl<const N: usize> Delivery<N> {
         self.in_flight = Some(InFlight {
             seq,
             part,
+            status: false,
             since_s: now_s,
         });
         Outgoing::new(seq, part, bytes)
@@ -413,6 +486,152 @@ mod tests {
 
     fn part(seq: u32, part: Part) -> Outgoing {
         Outgoing::new(seq, part, &[])
+    }
+
+    // ----- STATUS (decision 43) -----
+
+    fn status(battery_mv: u32) -> Packet {
+        Packet {
+            ptype: PacketType::Status,
+            timestamp_s: 100,
+            value_a: battery_mv,
+            lat_e7: COORD_UNKNOWN,
+            lon_e7: COORD_UNKNOWN,
+            value_b: 0,
+        }
+    }
+
+    #[test]
+    fn status_goes_before_records_and_stays_out_of_the_journal() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record(&mut log, 1, 1, fall(1, Some(UNIX))).unwrap();
+        d.queue_status(status(3900));
+        let out = d.poll(&mut log, 2, None).unwrap().unwrap();
+        assert!(out.status);
+        assert_eq!(sent(Some(out)), status(3900));
+        assert_eq!(
+            d.poll(&mut log, 2, None).unwrap(),
+            None,
+            "one indication at a time"
+        );
+        d.confirmed(&mut log, &out, true).unwrap();
+        let out = d.poll(&mut log, 3, None).unwrap().unwrap();
+        assert!(!out.status);
+        assert_eq!(out.seq, a);
+        let mut cursor = log.oldest();
+        let mut records = 0;
+        while log.next(&mut cursor).unwrap().is_some() {
+            records += 1;
+        }
+        assert_eq!(records, 1, "STATUS was written to the journal");
+    }
+
+    #[test]
+    fn a_confirmed_status_is_not_sent_again() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        d.queue_status(status(3900));
+        let out = d.poll(&mut log, 1, None).unwrap().unwrap();
+        d.confirmed(&mut log, &out, true).unwrap();
+        assert_eq!(d.poll(&mut log, 2, None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_refused_or_timed_out_status_is_sent_again() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        d.queue_status(status(3900));
+        let out = d.poll(&mut log, 1, None).unwrap().unwrap();
+        d.confirmed(&mut log, &out, false).unwrap();
+        let out = d.poll(&mut log, 2, None).unwrap().unwrap();
+        assert!(out.status);
+        assert_eq!(
+            d.poll(&mut log, 2 + CONFIRM_TIMEOUT_S - 1, None).unwrap(),
+            None
+        );
+        let again = d
+            .poll(&mut log, 2 + CONFIRM_TIMEOUT_S, None)
+            .unwrap()
+            .unwrap();
+        assert!(again.status);
+    }
+
+    #[test]
+    fn a_newer_status_replaces_a_queued_one() {
+        let (mut log, mut d) = setup();
+        d.queue_status(status(3900));
+        d.queue_status(status(3800));
+        d.set_link(true, 100);
+        let out = d.poll(&mut log, 1, None).unwrap();
+        assert_eq!(sent(out), status(3800));
+    }
+
+    #[test]
+    fn a_status_queued_in_flight_waits_for_the_answer() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        d.queue_status(status(3900));
+        let out = d.poll(&mut log, 1, None).unwrap().unwrap();
+        d.queue_status(status(3800));
+        d.confirmed(&mut log, &out, true).unwrap();
+        assert_eq!(sent(d.poll(&mut log, 2, None).unwrap()), status(3800));
+    }
+
+    #[test]
+    fn a_status_queued_between_fragments_starts_from_the_first() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, MIN_ATT_MTU);
+        d.queue_status(status(3900));
+        let first = d.poll(&mut log, 1, None).unwrap().unwrap();
+        d.queue_status(status(3800));
+        d.confirmed(&mut log, &first, true).unwrap();
+        let out = d.poll(&mut log, 2, None).unwrap().unwrap();
+        assert_eq!(out.part, Part::First);
+        assert_eq!(out.bytes(), &split(&status(3800).encode()).0[..]);
+    }
+
+    #[test]
+    fn a_lost_link_drops_the_status() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        d.queue_status(status(3900));
+        d.set_link(false, 0);
+        d.set_link(true, 100);
+        assert_eq!(d.poll(&mut log, 1, None).unwrap(), None);
+    }
+
+    #[test]
+    fn status_goes_in_two_fragments_on_a_small_mtu() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, MIN_ATT_MTU);
+        d.queue_status(status(3900));
+        let (want_first, want_second) = split(&status(3900).encode());
+        let first = d.poll(&mut log, 1, None).unwrap().unwrap();
+        assert_eq!((first.part, first.status), (Part::First, true));
+        assert_eq!(first.bytes(), &want_first[..]);
+        d.confirmed(&mut log, &first, true).unwrap();
+        let second = d.poll(&mut log, 2, None).unwrap().unwrap();
+        assert_eq!((second.part, second.status), (Part::Second, true));
+        assert_eq!(second.bytes(), &want_second[..]);
+        d.confirmed(&mut log, &second, true).unwrap();
+        assert_eq!(d.poll(&mut log, 3, None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_record_answer_does_not_confirm_the_status() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        d.queue_status(status(3900));
+        let out = d.poll(&mut log, 1, None).unwrap().unwrap();
+        d.confirmed(&mut log, &whole(0), true).unwrap();
+        assert_eq!(
+            d.poll(&mut log, 2, None).unwrap(),
+            None,
+            "still waiting for STATUS"
+        );
+        d.confirmed(&mut log, &out, true).unwrap();
+        assert_eq!(d.poll(&mut log, 3, None).unwrap(), None);
     }
 
     // ----- Drafts (decision 41) -----

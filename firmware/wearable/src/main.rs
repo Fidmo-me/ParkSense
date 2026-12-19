@@ -1,9 +1,11 @@
 // AI-DRAFT: written by an AI assistant (Claude Code; boot smoke test 2026-12-07, journal and BLE delivery
-// 2026-12-17..19, fall incident loop and watchdog 2026-12-19); the team must review it.
+// 2026-12-17..19, fall incident loop and watchdog 2026-12-19, battery STATUS 2026-12-19); the team
+// must review it.
 use parksense_core::alarm::{Alarm, AlarmState, DEFAULT_COUNTDOWN_MS};
 use parksense_core::blelink::{BleLink, LinkEvent};
 use parksense_core::delivery::{Delivery, Outgoing};
 use parksense_core::flashlog::FlashLog;
+use parksense_core::status::{status_packet, StatusTimer};
 use parksense_core::timewait::DEFAULT_WAIT_S;
 use parksense_wearable::alert::Alert;
 use parksense_wearable::ble::{BleMsg, BleServer};
@@ -13,6 +15,7 @@ use parksense_wearable::haptic::Haptic;
 use parksense_wearable::imu::Imu;
 use parksense_wearable::journal_flash::PartitionFlash;
 use parksense_wearable::modem_uart::ModemPort;
+use parksense_wearable::power::Power;
 
 use esp_idf_svc::hal::gpio::{PinDriver, Pull};
 use esp_idf_svc::hal::peripherals::Peripherals;
@@ -126,6 +129,19 @@ fn main() {
         haptic,
     );
     let mut fall = FallLoop::new(Instant::now(), modem, alert);
+    // [Prototype] Placeholder pins, see `power`. NOT VERIFIED on our board.
+    let mut power = Power::open(
+        peripherals.adc1,
+        peripherals.pins.gpio1,
+        peripherals.pins.gpio2.into(),
+        peripherals.pins.gpio7.into(),
+    );
+    match power.battery_mv() {
+        Some(mv) => log::info!("power: battery {mv} mV"),
+        None => log::warn!("power: battery voltage unknown"),
+    }
+    // STATUS for the app: on subscribe, then every 30 min (decision 43).
+    let mut status_timer = StatusTimer::new();
     if cfg!(feature = "fake-fall-button") {
         log::warn!("test build: the button fakes a fall while nothing runs");
     }
@@ -166,6 +182,8 @@ fn main() {
             // to the rate log inside `Imu`.
             imu.poll(|_sample| {});
         }
+        // Only logged so far: the modem interlock of decision 24 is not wired yet.
+        let _charging = power.charger_connected();
 
         let Some(ble) = &ble else {
             std::thread::sleep(LOOP_PAUSE);
@@ -197,6 +215,23 @@ fn main() {
                 }
                 BleMsg::Disconnected(conn) if sent.is_some_and(|(c, _)| c == conn) => sent = None,
                 _ => {}
+            }
+        }
+        if status_timer.due(link.subscribed(), now_s) {
+            // Not during a fall alarm: buzzer, motor and modem pull the battery down and the app
+            // would show a false low battery. A failed read is retried too (in a minute).
+            let mv = if fall.active() {
+                None
+            } else {
+                power.battery_mv()
+            };
+            match mv {
+                Some(mv) => {
+                    log::info!("power: battery {mv} mV, STATUS queued");
+                    delivery.queue_status(status_packet(mv, now_s, None));
+                    status_timer.done(now_s);
+                }
+                _ => status_timer.retry(now_s),
             }
         }
 

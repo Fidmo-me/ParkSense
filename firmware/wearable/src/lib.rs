@@ -9,3 +9,4 @@ pub mod haptic;
 pub mod imu;
 pub mod journal_flash;
 pub mod modem_uart;
+pub mod power;

@@ -37,6 +37,21 @@ impl Divider {
     }
 }
 
+/// Battery voltage in mV from a burst of ADC readings at the pin (mV, already calibrated):
+/// sort, drop the lowest and the highest quarter (spikes from the modem or the motor), average
+/// the rest, then undo `divider`. `None` for an empty burst.
+pub fn battery_mv(divider: &Divider, pin_mv: &mut [u16]) -> Option<u32> {
+    if pin_mv.is_empty() {
+        return None;
+    }
+    pin_mv.sort_unstable();
+    let cut = pin_mv.len() / 4;
+    let kept = &pin_mv[cut..pin_mv.len() - cut];
+    let sum: u32 = kept.iter().map(|&v| u32::from(v)).sum();
+    let n = kept.len() as u32;
+    Some(divider.source_mv((sum + n / 2) / n))
+}
+
 /// A boolean input that changes only after `needed` equal readings in a row.
 #[derive(Debug, Clone, Copy)]
 pub struct Debounce {
@@ -118,6 +133,22 @@ pub const fn modem_switch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_mv_drops_spikes_and_doubles() {
+        let mut burst = [1900, 1901, 1899, 1900, 50, 3000, 1900, 1900];
+        assert_eq!(battery_mv(&BELT_BATTERY_DIVIDER, &mut burst), Some(3800));
+        let mut one = [2000];
+        assert_eq!(battery_mv(&BELT_BATTERY_DIVIDER, &mut one), Some(4000));
+        assert_eq!(battery_mv(&BELT_BATTERY_DIVIDER, &mut []), None);
+    }
+
+    #[test]
+    fn battery_mv_rounds_the_average() {
+        // 1900 and 1901 average to 1900.5 -> 1901 at the pin -> 3802 mV
+        let mut burst = [1900, 1901];
+        assert_eq!(battery_mv(&BELT_BATTERY_DIVIDER, &mut burst), Some(3802));
+    }
 
     #[test]
     fn divider_rejects_zero_resistors() {

@@ -101,6 +101,11 @@ impl FallLoop {
         }
     }
 
+    /// A fall incident (countdown, SMS, call or GPS) is running.
+    pub fn active(&self) -> bool {
+        self.incident.active()
+    }
+
     /// Run once per loop. `pressed`: the button went down since the last call.
     /// Returns `false` after a flash error (already logged).
     pub fn poll<const N: usize>(
