@@ -1,10 +1,12 @@
 // AI-DRAFT: written by an AI assistant (Claude Code); the team must review it.
 //! Laptop utilities. Implemented: `verify-model <file.psml>` (validates a PSML model file with
 //! the same reader the firmware uses and prints its contents and size) and
-//! `mat-summary <mat_falls.csv>` (totals of test protocol 03 with 95 % intervals).
+//! `mat-summary <mat_falls.csv>` (totals of test protocol 03 with 95 % intervals),
+//! `latency-summary <call_latency.csv>` (fall-to-SMS totals of test protocol 05).
 //! Planned: `convert-dataset`, `parse-log`.
 
 mod csv;
+mod latency;
 mod mat;
 mod stats;
 
@@ -54,21 +56,27 @@ fn describe(buf: &[u8]) -> Result<String, PsmlError> {
     Ok(out)
 }
 
+/// Read a CSV test table and summarise it; the text to print and the exit code.
+fn csv_report(path: &str, summary: fn(&str) -> Result<String, String>) -> (String, u8) {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (
+            format!("{path}: not UTF-8 text; save it as \"CSV UTF-8\""),
+            1,
+        ),
+        Err(e) => (format!("cannot read {path}: {e}"), 1),
+        Ok(text) => match summary(&text) {
+            Ok(out) => (out, 0),
+            Err(e) => (format!("{path}: {e}"), 1),
+        },
+    }
+}
+
 /// Run with the arguments after the program name; returns the text to print and the exit code.
 fn run(args: &[String]) -> (String, u8) {
-    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>\n       parksense-tools mat-summary <mat_falls.csv>";
+    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>\n       parksense-tools mat-summary <mat_falls.csv>\n       parksense-tools latency-summary <call_latency.csv>";
     match args {
-        [cmd, path] if cmd == "mat-summary" => match std::fs::read_to_string(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => (
-                format!("{path}: not UTF-8 text; save it as \"CSV UTF-8\""),
-                1,
-            ),
-            Err(e) => (format!("cannot read {path}: {e}"), 1),
-            Ok(text) => match mat::summary(&text) {
-                Ok(out) => (out, 0),
-                Err(e) => (format!("{path}: {e}"), 1),
-            },
-        },
+        [cmd, path] if cmd == "mat-summary" => csv_report(path, mat::summary),
+        [cmd, path] if cmd == "latency-summary" => csv_report(path, latency::summary),
         [cmd, path] if cmd == "verify-model" => match std::fs::read(path) {
             Err(e) => (format!("cannot read {path}: {e}"), 1),
             Ok(buf) => match describe(&buf) {
@@ -132,6 +140,9 @@ mod tests {
         let (text, code) = run(&["mat-summary".to_string()]);
         assert_eq!(code, 2);
         assert!(text.contains("mat-summary"), "{text}");
+        let (text, code) = run(&["latency-summary".to_string()]);
+        assert_eq!(code, 2);
+        assert!(text.contains("latency-summary"), "{text}");
     }
 
     #[test]

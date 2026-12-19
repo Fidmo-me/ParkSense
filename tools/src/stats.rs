@@ -79,6 +79,34 @@ pub fn quantile(values: &[f64], q: f64) -> Option<f64> {
     })
 }
 
+/// Hits out of a number of trials, printed with the exact 95 % interval.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Count {
+    pub hit: u32,
+    pub total: u32,
+}
+
+impl Count {
+    pub fn add(&mut self, hit: bool) {
+        self.total += 1;
+        self.hit += u32::from(hit);
+    }
+
+    pub fn line(&self) -> String {
+        match clopper_pearson(self.hit, self.total, 0.05) {
+            None => "no rows".to_string(),
+            Some((lo, hi)) => format!(
+                "{} of {} = {:.1} %, 95 % CI {:.1} ... {:.1} %",
+                self.hit,
+                self.total,
+                100.0 * f64::from(self.hit) / f64::from(self.total),
+                100.0 * lo,
+                100.0 * hi
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,37 +5,10 @@
 //! criteria are printed next to the numbers; whether they are met is for the team to write,
 //! with the caveats of the protocol (the README explains why "observed" is not "proven").
 
-use crate::csv::Table;
-use crate::stats::{clopper_pearson, median};
+use crate::csv::{Table, flag, non_negative};
+use crate::stats::{Count, median};
 use std::collections::BTreeMap;
 use std::fmt::Write;
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct Count {
-    hit: u32,
-    total: u32,
-}
-
-impl Count {
-    fn add(&mut self, hit: bool) {
-        self.total += 1;
-        self.hit += u32::from(hit);
-    }
-
-    fn line(&self) -> String {
-        match clopper_pearson(self.hit, self.total, 0.05) {
-            None => "no rows".to_string(),
-            Some((lo, hi)) => format!(
-                "{} of {} = {:.1} %, 95 % CI {:.1} ... {:.1} %",
-                self.hit,
-                self.total,
-                100.0 * f64::from(self.hit) / f64::from(self.total),
-                100.0 * lo,
-                100.0 * hi
-            ),
-        }
-    }
-}
 
 /// Summary text of the CSV, or what is wrong with it.
 pub fn summary(text: &str) -> Result<String, String> {
@@ -72,15 +45,7 @@ pub fn summary(text: &str) -> Result<String, String> {
                 ));
             }
         }
-        let detected = match row[det].trim() {
-            "1" => true,
-            "0" => false,
-            other => {
-                return Err(format!(
-                    "line {line}: detected must be 1 or 0, not `{other}`"
-                ));
-            }
-        };
+        let detected = flag(&row[det], "detected", line)?;
         people.insert(who.to_string());
         match row[ty].trim() {
             "fall" => {
@@ -93,13 +58,7 @@ pub fn summary(text: &str) -> Result<String, String> {
                 if detected && d.is_empty() {
                     no_delay += 1;
                 } else if detected {
-                    let ms = d
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|ms| ms.is_finite() && *ms >= 0.0)
-                        .ok_or_else(|| {
-                            format!("line {line}: detect_delay_ms `{d}` is not a number of ms >= 0")
-                        })?;
+                    let ms = non_negative(d, "detect_delay_ms", line)?;
                     delays.push(ms);
                 }
             }
@@ -240,7 +199,7 @@ mod tests {
         for d in ["fast", "inf", "NaN", "-50"] {
             assert_eq!(
                 bad(row("P1", "fall", "back", 1, d)),
-                format!("line 2: detect_delay_ms `{d}` is not a number of ms >= 0")
+                format!("line 2: detect_delay_ms `{d}` is not a number >= 0")
             );
         }
         assert_eq!(

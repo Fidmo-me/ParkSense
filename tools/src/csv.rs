@@ -65,6 +65,31 @@ impl Table {
     }
 }
 
+/// A `1` / `0` field; `col` and `line` name it in the error.
+pub fn flag(v: &str, col: &str, line: usize) -> Result<bool, String> {
+    match v.trim() {
+        "1" => Ok(true),
+        "0" => Ok(false),
+        other => Err(format!("line {line}: {col} must be 1 or 0, not `{other}`")),
+    }
+}
+
+/// A finite number `>= 0` (a time or a distance).
+pub fn non_negative(v: &str, col: &str, line: usize) -> Result<f64, String> {
+    let v = v.trim();
+    v.parse::<f64>()
+        .ok()
+        .filter(|x| x.is_finite() && *x >= 0.0)
+        .ok_or_else(|| {
+            let hint = if v.contains(',') {
+                " (use a dot as the decimal separator)"
+            } else {
+                ""
+            };
+            format!("line {line}: {col} `{v}` is not a number >= 0{hint}")
+        })
+}
+
 fn split(line: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut field = String::new();
@@ -150,5 +175,27 @@ mod tests {
             "line 2: text after a closing quote"
         );
         assert!(Table::parse("a\n1\n").unwrap().column("b").is_err());
+    }
+
+    #[test]
+    fn field_helpers() {
+        assert_eq!(flag(" 1 ", "ok", 3), Ok(true));
+        assert_eq!(flag("0", "ok", 3), Ok(false));
+        assert_eq!(
+            flag("yes", "ok", 3).unwrap_err(),
+            "line 3: ok must be 1 or 0, not `yes`"
+        );
+        assert_eq!(non_negative(" 12.5", "t", 4), Ok(12.5));
+        assert_eq!(non_negative("0", "t", 4), Ok(0.0));
+        assert_eq!(
+            non_negative("44,5", "t", 4).unwrap_err(),
+            "line 4: t `44,5` is not a number >= 0 (use a dot as the decimal separator)"
+        );
+        for bad in ["", "x", "-1", "inf", "NaN"] {
+            assert_eq!(
+                non_negative(bad, "t", 4).unwrap_err(),
+                format!("line 4: t `{bad}` is not a number >= 0")
+            );
+        }
     }
 }
