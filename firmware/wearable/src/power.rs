@@ -1,4 +1,5 @@
-// AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-19); the team must review it.
+// AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-19, charger interlock the same day); the
+// team must review it.
 //! Battery voltage and charger inputs of the belt (`docs/hardware/power.md`).
 //!
 //! - `VBAT_SENSE`: the battery through the R5/R6 divider (half) on an ADC1 pin, 12 dB attenuation,
@@ -13,9 +14,13 @@
 //!
 //! [Prototype] Placeholder pins: GPIO1 (ADC1 channel 0 on ESP32-S3) for `VBAT_SENSE`, GPIO2 and
 //! GPIO7 for the charger inputs; the team picks the real ones. NOT VERIFIED on our board: the
-//! divider values, the ADC accuracy at 1.7-2.1 V. An input that is not wired floats and may show a
-//! charger that is not there: so far that only goes to the log, the modem interlock of decision
-//! 24 (`power::modem_switch`) is not wired yet.
+//! divider values, the ADC accuracy at 1.7-2.1 V.
+//!
+//! The charger inputs drive the modem interlock of decision 24 (`crate::fall`). An input without
+//! its divider floats and may show a charger that is not there, which would switch the modem off
+//! and ignore falls. So until the team solders both dividers and sets [`CHARGER_SENSE_WIRED`],
+//! the inputs are only logged and the belt counts as off the charger: a mistake then costs the
+//! charging cut-off, never the emergency SMS (decision of the AI).
 
 use esp_idf_svc::hal::adc::attenuation::DB_12;
 use esp_idf_svc::hal::adc::oneshot::config::{AdcChannelConfig, Calibration};
@@ -23,6 +28,10 @@ use esp_idf_svc::hal::adc::oneshot::{AdcChannelDriver, AdcDriver};
 use esp_idf_svc::hal::adc::{ADC1, ADCU1};
 use esp_idf_svc::hal::gpio::{ADCPin, AnyIOPin, Gpio1, Input, PinDriver, Pull};
 use parksense_core::power::{battery_mv, Debounce, BELT_BATTERY_DIVIDER};
+
+/// Both charger dividers (R3/R4, R9/R10) are soldered to the pins: only then the charger
+/// inputs count. NOT the case on the bench yet.
+const CHARGER_SENSE_WIRED: bool = false;
 
 /// Readings per battery measurement.
 const BURST: usize = 16;
@@ -102,6 +111,9 @@ impl Power {
                     .ok()
             }
         };
+        if !CHARGER_SENSE_WIRED {
+            log::warn!("power: charger inputs only logged, CHARGER_SENSE_WIRED is off");
+        }
         Self {
             vbat,
             usb: Detect::open("USB_DET", usb_det),
@@ -129,12 +141,12 @@ impl Power {
         battery_mv(&BELT_BATTERY_DIVIDER, &mut burst)
     }
 
-    /// Call each loop pass. `true` while a charger is connected to either input (debounced);
-    /// changes go to the log.
+    /// Call each loop pass. `true` while a charger is connected to either input (debounced) and
+    /// [`CHARGER_SENSE_WIRED`] is set; changes go to the log in any case.
     pub fn charger_connected(&mut self) -> bool {
         // Both inputs are polled every pass, so both debouncers stay current.
         let usb = self.usb.poll();
         let xiao = self.xiao_usb.poll();
-        usb || xiao
+        CHARGER_SENSE_WIRED && (usb || xiao)
     }
 }

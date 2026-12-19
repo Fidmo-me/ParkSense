@@ -1,5 +1,5 @@
 // AI-DRAFT: written by an AI assistant (Claude Code; boot smoke test 2026-12-07, journal and BLE delivery
-// 2026-12-17..19, fall incident loop and watchdog 2026-12-19, battery STATUS 2026-12-19); the team
+// 2026-12-17..19, fall incident loop and watchdog 2026-12-19, battery STATUS and charger interlock 2026-12-19); the team
 // must review it.
 use parksense_core::alarm::{Alarm, AlarmState, DEFAULT_COUNTDOWN_MS};
 use parksense_core::blelink::{BleLink, LinkEvent};
@@ -113,6 +113,7 @@ fn main() {
         peripherals.pins.gpio17.into(),
         peripherals.pins.gpio18.into(),
         peripherals.pins.gpio6.into(),
+        peripherals.pins.gpio10.into(),
     );
     // [Prototype] Placeholder pins, see `alert` and `haptic`. NOT VERIFIED on our board.
     let i2c = bus::open(
@@ -149,7 +150,7 @@ fn main() {
     // No delivery before this moment (after an error).
     let mut deliver_at = Instant::now();
 
-    // Last thing before the loop: setup above may wait (modem probe), the loop must not.
+    // Last thing before the loop: setup above may wait (IMU reset), the loop must not.
     let watchdog_config = TWDTConfig {
         duration: WATCHDOG_TIMEOUT,
         panic_on_trigger: true,
@@ -175,15 +176,14 @@ fn main() {
         let down = button.as_ref().is_some_and(|b| b.is_low());
         let pressed = down && !was_down;
         was_down = down;
-        fall.poll(&mut journal, &mut delivery, now_s, pressed);
+        let charging = power.charger_connected();
+        fall.poll(&mut journal, &mut delivery, now_s, pressed, charging);
 
         if let Some(imu) = imu.as_mut() {
             // The team's detector takes the samples here (rule A3.3); until then they only go
             // to the rate log inside `Imu`.
             imu.poll(|_sample| {});
         }
-        // Only logged so far: the modem interlock of decision 24 is not wired yet.
-        let _charging = power.charger_connected();
 
         let Some(ble) = &ble else {
             std::thread::sleep(LOOP_PAUSE);

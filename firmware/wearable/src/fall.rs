@@ -1,4 +1,5 @@
-// AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-19); the team must review it.
+// AI-DRAFT: written by an AI assistant (Claude Code, 2026-12-19, charger interlock the same day); the
+// team must review it.
 //! The fall incident in the firmware loop: countdown, "I'm OK" button, modem steps and the fall
 //! record in the journal (`parksense_core::falljournal`, decision 41).
 //!
@@ -13,16 +14,24 @@
 //!   call. GNSS follow-up polls are then off (`followup_max_polls: 0`), else a bench fall would
 //!   stay open about 5 minutes. A press after the countdown is recorded as "cancelled after the
 //!   alarm" (the call was attempted), though nothing went out;
-//! - the charger sense (decision 24): the belt assumes it is not on charge;
+//! - a fall right after power-up (charger just unplugged, or boot) meets a modem still booting:
+//!   the first commands may time out.
+//!
+//! Charger interlock (decision 24): the modem supply steps (`parksense_core::modemsupply`) run
+//! here, and a fall reported while the charger is connected and nothing runs is ignored (nobody
+//! wears the belt on charge). An incident that started off the charger runs to its end. Bench
+//! tests with a modem therefore need the belt off USB once `CHARGER_SENSE_WIRED` is set (the
+//! XIAO's own USB counts as a charger). Without a modem nothing is ignored.
 //! - the clock: event times are "unknown" and wait for the time (decision 34).
 
 use parksense_core::alarm::DEFAULT_COUNTDOWN_MS;
-use parksense_core::atlink::deliver;
+use parksense_core::atlink::{classify, deliver};
 use parksense_core::delivery::Delivery;
 use parksense_core::falljournal::FallJournal;
 use parksense_core::flashlog::FlashLog;
-use parksense_core::incident::{Incident, Step, DEFAULT_CALL_CAP_MS};
-use parksense_core::modem::{Action, Event, SequenceConfig};
+use parksense_core::incident::{Incident, Phase, Step, DEFAULT_CALL_CAP_MS};
+use parksense_core::modem::{Action, Event, FinalResult, SequenceConfig};
+use parksense_core::modemsupply::{ModemSupply, SupplyState};
 use std::time::{Duration, Instant};
 
 use crate::alert::Alert;
@@ -53,6 +62,12 @@ pub struct FallLoop {
     retry_at: Instant,
     /// Buzzer and LED.
     alert: Alert,
+    /// Modem power steps (decision 24).
+    supply: ModemSupply,
+    /// Uptime zero of `supply`.
+    started: Instant,
+    /// A charger was connected at the last [`FallLoop::poll`].
+    charging: bool,
 }
 
 impl FallLoop {
@@ -72,11 +87,15 @@ impl FallLoop {
             modem_due: None,
             retry_at: now,
             alert,
+            supply: ModemSupply::new(),
+            started: now,
+            charging: false,
         }
     }
 
     /// The detector reports a fall at uptime `now_s` lasting `duration_ms` (decision 40).
-    /// Returns `false` after a flash error (already logged).
+    /// Ignored (logged) on the charger, see the module docs. Returns `false` after a flash
+    /// error (already logged).
     pub fn fall<const N: usize>(
         &mut self,
         journal: &mut Journal,
@@ -84,6 +103,12 @@ impl FallLoop {
         now_s: u32,
         duration_ms: u32,
     ) -> bool {
+        // Only with a modem: decision 24 is about the modem, and a bench build without one
+        // (no number) keeps every fall.
+        if self.charging && self.modem.is_some() && !self.incident.active() {
+            log::warn!("fall: IGNORED, the belt is on charge (decision 24)");
+            return true;
+        }
         let step = self.incident.fall_detected(false);
         self.act(step, Instant::now());
         let Some(log) = journal.as_mut() else {
@@ -106,7 +131,8 @@ impl FallLoop {
         self.incident.active()
     }
 
-    /// Run once per loop. `pressed`: the button went down since the last call.
+    /// Run once per loop. `pressed`: the button went down since the last call. `charging`:
+    /// debounced, both charger inputs OR-ed (`Power::charger_connected`).
     /// Returns `false` after a flash error (already logged).
     pub fn poll<const N: usize>(
         &mut self,
@@ -114,9 +140,11 @@ impl FallLoop {
         delivery: &mut Delivery<N>,
         now_s: u32,
         pressed: bool,
+        charging: bool,
     ) -> bool {
         let now = Instant::now();
         let mut ok = true;
+        self.charging = charging;
 
         if pressed {
             if cfg!(feature = "fake-fall-button") && !self.incident.active() {
@@ -130,8 +158,23 @@ impl FallLoop {
 
         let mut steps = core::mem::take(&mut self.steps);
         if let Some(modem) = self.modem.as_mut() {
+            let ms =
+                u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
+            // The sequence owns the line after the countdown; before, a probe may still go out.
+            let busy = matches!(self.incident.phase(), Phase::Emergency | Phase::CallOpen);
+            let was = self.supply.state();
+            modem.apply(self.supply.tick(ms, charging, self.incident.active(), busy));
             let incident = &mut self.incident;
-            modem.read(|chunk| steps.push(deliver(incident, chunk)));
+            let supply = &mut self.supply;
+            modem.read(|chunk| {
+                if busy {
+                    steps.push(deliver(incident, chunk));
+                } else if classify(chunk) == Some(Event::Final(FinalResult::Ok)) {
+                    // A probe answer, or the `OK` to `gnss_off` (ignored unless booting).
+                    supply.answered();
+                }
+            });
+            log_supply(was, self.supply.state());
         }
         for step in steps.drain(..) {
             ok &= self.after(journal, delivery, step, now_s, now);
@@ -226,5 +269,20 @@ impl FallLoop {
                 }
             }
         }
+    }
+}
+
+/// Log the supply steps worth knowing on the bench.
+fn log_supply(was: SupplyState, now: SupplyState) {
+    if was == now {
+        return;
+    }
+    match now {
+        SupplyState::Ready => log::info!("modem: answers"),
+        SupplyState::Silent => {
+            log::warn!("modem: no OK to ATE0 after PWRKEY, modem off or broken (kept powered)")
+        }
+        SupplyState::Off => log::info!("modem: off, charger connected (decision 24)"),
+        _ => {}
     }
 }

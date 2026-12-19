@@ -16,6 +16,7 @@ pub mod imu;
 pub mod incident;
 pub mod journal;
 pub mod modem;
+pub mod modemsupply;
 pub mod power;
 pub mod proto;
 pub mod psml;
