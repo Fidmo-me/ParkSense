@@ -1,5 +1,5 @@
 // AI-DRAFT: written by an AI assistant (Claude Code; boot smoke test 2026-12-07, journal and BLE delivery
-// 2026-12-17..19, fall incident loop 2026-12-19); the team must review it.
+// 2026-12-17..19, fall incident loop and watchdog 2026-12-19); the team must review it.
 use parksense_core::alarm::{Alarm, AlarmState, DEFAULT_COUNTDOWN_MS};
 use parksense_core::blelink::{BleLink, LinkEvent};
 use parksense_core::delivery::{Delivery, Outgoing};
@@ -13,6 +13,7 @@ use parksense_wearable::modem_uart::ModemPort;
 
 use esp_idf_svc::hal::gpio::{PinDriver, Pull};
 use esp_idf_svc::hal::peripherals::Peripherals;
+use esp_idf_svc::hal::task::watchdog::{TWDTConfig, TWDTDriver};
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys::{EspError, ESP_ERR_INVALID_STATE};
 use std::time::{Duration, Instant};
@@ -24,6 +25,11 @@ const LOOP_PAUSE: Duration = Duration::from_millis(50);
 /// Pause of the delivery after a flash or Bluetooth error, so a stuck error does not spin it.
 /// The loop itself keeps its pace: the "I'm OK" button must not wait.
 const ERROR_PAUSE: Duration = Duration::from_secs(1);
+/// The task watchdog reboots the belt if the main loop does not come round for this long.
+/// [Prototype] Decision of the AI, team to check: far above the slowest step expected in one pass
+/// (a flash sector erase, a UART write), well below the 30 s countdown. A reboot during an alarm
+/// stops the SMS and call; the draft record keeps the fall in the journal (decision 41).
+const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn main() {
     // Required by esp-idf-sys: links the runtime patches.
@@ -32,7 +38,10 @@ fn main() {
     let started = Instant::now();
     esp_idf_svc::log::EspLogger::initialize_default();
 
-    log::info!("ParkSense wearable: boot ok");
+    // A watchdog reboot shows up here as a task watchdog reset.
+    // SAFETY: plain query of the last reset cause, no arguments.
+    let reset = unsafe { esp_idf_svc::sys::esp_reset_reason() };
+    log::info!("ParkSense wearable: boot ok, reset reason {reset}");
 
     // Smoke test that the shared no_std core runs on the device.
     let mut alarm = Alarm::new(DEFAULT_COUNTDOWN_MS);
@@ -97,6 +106,7 @@ fn main() {
         peripherals.uart1,
         peripherals.pins.gpio17.into(),
         peripherals.pins.gpio18.into(),
+        peripherals.pins.gpio6.into(),
     );
     // [Prototype] Placeholder pins, see `alert`. NOT VERIFIED on our board.
     let alert = Alert::new(
@@ -112,7 +122,26 @@ fn main() {
     // No delivery before this moment (after an error).
     let mut deliver_at = Instant::now();
 
+    // Last thing before the loop: setup above may wait (modem probe), the loop must not.
+    let watchdog_config = TWDTConfig {
+        duration: WATCHDOG_TIMEOUT,
+        panic_on_trigger: true,
+        ..Default::default()
+    };
+    let mut watchdog = TWDTDriver::new(peripherals.twdt, &watchdog_config)
+        .inspect_err(|e| log::error!("watchdog: cannot set up: {e:?}"))
+        .ok();
+    let mut watch = watchdog.as_mut().and_then(|w| {
+        w.watch_current_task()
+            .inspect_err(|e| log::error!("watchdog: {e:?}"))
+            .ok()
+    });
+
     loop {
+        if let Some(watch) = watch.as_mut() {
+            // Errors here are not logged: the loop would flood the log at 20 Hz.
+            let _ = watch.feed();
+        }
         let now_s = started.elapsed().as_secs() as u32;
 
         // The fall incident first, so a new record can go out in the same pass.
