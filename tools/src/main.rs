@@ -5,13 +5,15 @@
 //! `latency-summary <call_latency.csv>` (fall-to-SMS totals of test protocol 05).
 //! `false-alarm-summary <daily.csv>` (false alarm rate of test protocol 04).
 //! `gps-summary <gps_fixes.csv>` (position error and time to first fix of test protocol 06),
-//! `battery-summary <summary.csv>` (runtime per load mode of test protocol 07).
-//! Planned: `convert-dataset`, `parse-log`.
+//! `battery-summary <summary.csv>` (runtime per load mode of test protocol 07),
+//! `read-journal <journal.bin>` (the event journal from a copy of the belt's flash partition).
+//! Planned: `convert-dataset`.
 
 mod battery;
 mod csv;
 mod falsealarm;
 mod gps;
+mod journal;
 mod latency;
 mod mat;
 mod stats;
@@ -79,13 +81,20 @@ fn csv_report(path: &str, summary: fn(&str) -> Result<String, String>) -> (Strin
 
 /// Run with the arguments after the program name; returns the text to print and the exit code.
 fn run(args: &[String]) -> (String, u8) {
-    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>\n       parksense-tools mat-summary <mat_falls.csv>\n       parksense-tools latency-summary <call_latency.csv>\n       parksense-tools false-alarm-summary <daily.csv>\n       parksense-tools gps-summary <gps_fixes.csv>\n       parksense-tools battery-summary <summary.csv>";
+    const USAGE: &str = "usage: parksense-tools verify-model <file.psml>\n       parksense-tools mat-summary <mat_falls.csv>\n       parksense-tools latency-summary <call_latency.csv>\n       parksense-tools false-alarm-summary <daily.csv>\n       parksense-tools gps-summary <gps_fixes.csv>\n       parksense-tools battery-summary <summary.csv>\n       parksense-tools read-journal <journal.bin>";
     match args {
         [cmd, path] if cmd == "mat-summary" => csv_report(path, mat::summary),
         [cmd, path] if cmd == "latency-summary" => csv_report(path, latency::summary),
         [cmd, path] if cmd == "false-alarm-summary" => csv_report(path, falsealarm::summary),
         [cmd, path] if cmd == "gps-summary" => csv_report(path, gps::summary),
         [cmd, path] if cmd == "battery-summary" => csv_report(path, battery::summary),
+        [cmd, path] if cmd == "read-journal" => match std::fs::read(path) {
+            Err(e) => (format!("cannot read {path}: {e}"), 1),
+            Ok(bytes) => match journal::report(&bytes) {
+                Ok(out) => (out, 0),
+                Err(e) => (format!("{path}: {e}"), 1),
+            },
+        },
         [cmd, path] if cmd == "verify-model" => match std::fs::read(path) {
             Err(e) => (format!("cannot read {path}: {e}"), 1),
             Ok(buf) => match describe(&buf) {
@@ -155,6 +164,7 @@ mod tests {
         assert!(text.contains("false-alarm-summary"), "{text}");
         assert!(text.contains("gps-summary"), "{text}");
         assert!(text.contains("battery-summary"), "{text}");
+        assert!(text.contains("read-journal"), "{text}");
     }
 
     #[test]
