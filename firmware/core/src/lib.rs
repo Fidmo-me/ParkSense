@@ -17,6 +17,7 @@ pub mod modem;
 pub mod power;
 pub mod proto;
 pub mod psml;
+pub mod signal;
 #[cfg(test)]
 mod testflash;
 pub mod timewait;

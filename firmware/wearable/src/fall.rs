@@ -6,8 +6,8 @@
 //! the feature `fake-fall-button` turns a press of the button while nothing runs into a fall,
 //! for bench tests only.
 //!
-//! [Prototype] Still missing, so this only logs:
-//! - buzzer, vibration and LED for the countdown;
+//! Buzzer and LED follow the incident (`crate::alert`). [Prototype] Still missing:
+//! - vibration (DRV2605L);
 //! - without a modem (no number at build time, see `modem_uart`) every AT command is answered
 //!   with a timeout at once, as if the modem never replied, so the sequence ends without SMS or
 //!   call. GNSS follow-up polls are then off (`followup_max_polls: 0`), else a bench fall would
@@ -25,6 +25,7 @@ use parksense_core::incident::{Incident, Step, DEFAULT_CALL_CAP_MS};
 use parksense_core::modem::{Action, Event, SequenceConfig};
 use std::time::{Duration, Instant};
 
+use crate::alert::Alert;
 use crate::journal_flash::PartitionFlash;
 use crate::modem_uart::ModemPort;
 
@@ -50,11 +51,13 @@ pub struct FallLoop {
     modem_due: Option<(Instant, Event)>,
     /// No flash retry of the final record before this moment.
     retry_at: Instant,
+    /// Buzzer and LED.
+    alert: Alert,
 }
 
 impl FallLoop {
     /// Nothing running.
-    pub fn new(now: Instant, modem: Option<ModemPort>) -> Self {
+    pub fn new(now: Instant, modem: Option<ModemPort>, alert: Alert) -> Self {
         let mut seq = SequenceConfig::default();
         if modem.is_none() {
             // Nothing to wait for (see the module docs).
@@ -68,6 +71,7 @@ impl FallLoop {
             steps: Vec::new(),
             modem_due: None,
             retry_at: now,
+            alert,
         }
     }
 
@@ -143,6 +147,8 @@ impl FallLoop {
         let step = self.incident.tick(dt_ms);
         // Always, even for `Step::None`: the call cap closes the incident so.
         ok &= self.after(journal, delivery, step, now_s, now);
+        self.alert
+            .update(self.incident.phase(), self.incident.cancel_pressed(), dt_ms);
         ok
     }
 
@@ -178,7 +184,7 @@ impl FallLoop {
     fn act(&mut self, step: Step, now: Instant) {
         match step {
             Step::None | Step::Modem(Action::None) => {}
-            Step::CountdownStarted => log::warn!("fall: countdown started (no buzzer yet)"),
+            Step::CountdownStarted => log::warn!("fall: countdown started"),
             Step::CancelledInTime => {
                 log::info!("fall: cancelled in time");
                 self.modem_due = None;

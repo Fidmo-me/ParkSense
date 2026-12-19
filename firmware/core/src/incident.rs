@@ -118,6 +118,12 @@ impl Incident {
         self.alarm.state()
     }
 
+    /// "I'm OK" was pressed for this incident, during the countdown or after it (the
+    /// sequence may still be hanging up and sending the all-clear). Resets with a new fall.
+    pub fn cancel_pressed(&self) -> bool {
+        self.alarm.state() == AlarmState::Cancelled || self.seq.user_cancelled()
+    }
+
     /// Step of the emergency sequence (for the log).
     pub fn sequence_state(&self) -> State {
         self.seq.state()
@@ -282,6 +288,23 @@ mod tests {
         // and no countdown runs
         assert_eq!(inc.tick(DEFAULT_COUNTDOWN_MS), Step::None);
         assert_eq!(inc.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn cancel_pressed_follows_the_button_and_resets_with_a_new_fall() {
+        let mut inc = incident();
+        assert!(!inc.cancel_pressed());
+        inc.fall_detected(false);
+        assert!(!inc.cancel_pressed());
+        inc.button();
+        assert!(inc.cancel_pressed());
+        // a new fall, this time the press comes after the countdown
+        inc.fall_detected(false);
+        assert!(!inc.cancel_pressed());
+        inc.tick(DEFAULT_COUNTDOWN_MS);
+        assert!(!inc.cancel_pressed());
+        inc.button();
+        assert!(inc.cancel_pressed());
     }
 
     #[test]

@@ -5,6 +5,7 @@ use parksense_core::blelink::{BleLink, LinkEvent};
 use parksense_core::delivery::{Delivery, Outgoing};
 use parksense_core::flashlog::FlashLog;
 use parksense_core::timewait::DEFAULT_WAIT_S;
+use parksense_wearable::alert::Alert;
 use parksense_wearable::ble::{BleMsg, BleServer};
 use parksense_wearable::fall::FallLoop;
 use parksense_wearable::journal_flash::PartitionFlash;
@@ -97,7 +98,13 @@ fn main() {
         peripherals.pins.gpio17.into(),
         peripherals.pins.gpio18.into(),
     );
-    let mut fall = FallLoop::new(Instant::now(), modem);
+    // [Prototype] Placeholder pins, see `alert`. NOT VERIFIED on our board.
+    let alert = Alert::new(
+        DEFAULT_COUNTDOWN_MS,
+        peripherals.pins.gpio4.into(),
+        peripherals.pins.gpio5.into(),
+    );
+    let mut fall = FallLoop::new(Instant::now(), modem, alert);
     if cfg!(feature = "fake-fall-button") {
         log::warn!("test build: the button fakes a fall while nothing runs");
     }
