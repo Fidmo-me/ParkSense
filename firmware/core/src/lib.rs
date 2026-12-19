@@ -10,6 +10,7 @@ pub mod delivery;
 pub mod falljournal;
 pub mod fallrecord;
 pub mod flashlog;
+pub mod haptic;
 pub mod imu;
 pub mod incident;
 pub mod journal;

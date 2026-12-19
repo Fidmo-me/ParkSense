@@ -11,7 +11,8 @@
 //!   hangs up and sends the all-clear;
 //! * sequence over without a press, or nothing running: off.
 //!
-//! Vibration (DRV2605L) is not here yet.
+//! Vibration: a pulse with every countdown beep and nothing else (chosen by the user on
+//! 2026-12-19): after the countdown sound and light are enough, and the battery lasts longer.
 
 use crate::incident::Phase;
 
@@ -39,6 +40,9 @@ pub struct Output {
     pub buzzer: bool,
     /// LED on.
     pub led: bool,
+    /// Vibration pulse wanted: only in the countdown, together with its beeps (chosen by the user
+    /// on 2026-12-19). The firmware plays one short effect on each rising edge.
+    pub vibrate: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,7 @@ impl Signal {
             return Output {
                 buzzer: true,
                 led: true,
+                vibrate: false,
             };
         }
         let t = self.t_ms;
@@ -119,11 +124,13 @@ impl Signal {
                 Output {
                     buzzer: phase < COUNTDOWN_BEEP_MS,
                     led: phase < period / 2,
+                    vibrate: phase < COUNTDOWN_BEEP_MS,
                 }
             }
             Mode::Alarm => Output {
                 buzzer: t % ALARM_PERIOD_MS < ALARM_BEEP_MS,
                 led: t % ALARM_LED_PERIOD_MS < ALARM_LED_PERIOD_MS / 2,
+                vibrate: false,
             },
         }
     }
@@ -285,7 +292,8 @@ mod tests {
             out,
             Output {
                 buzzer: true,
-                led: true
+                led: true,
+                vibrate: true,
             }
         ); // first countdown beep
         let out = s.update(Phase::Countdown, false, COUNTDOWN_BEEP_MS);
@@ -293,5 +301,31 @@ mod tests {
             !out.buzzer,
             "the beep must end after {COUNTDOWN_BEEP_MS} ms"
         );
+    }
+
+    /// Rising edges of `vibrate` while `phase` lasts `ms`, starting with dt 0.
+    fn pulses(s: &mut Signal, phase: Phase, cancel: bool, ms: u32) -> u32 {
+        let (mut n, mut was, mut t) = (0, false, 0);
+        while t < ms {
+            let v = s
+                .update(phase, cancel, if t == 0 { 0 } else { STEP })
+                .vibrate;
+            n += u32::from(v && !was);
+            was = v;
+            t += STEP;
+        }
+        n
+    }
+
+    #[test]
+    fn vibration_pulses_with_every_countdown_beep_only() {
+        let mut s = Signal::new(COUNTDOWN);
+        // 20 s at 1 per second, then 10 s at 2 per second.
+        assert_eq!(pulses(&mut s, Phase::Countdown, false, COUNTDOWN), 20 + 20);
+        assert_eq!(pulses(&mut s, Phase::Emergency, false, 20_000), 0);
+        assert_eq!(pulses(&mut s, Phase::CallOpen, false, 20_000), 0);
+        // The confirmation beep does not vibrate.
+        assert_eq!(pulses(&mut s, Phase::CallOpen, true, 3_000), 0);
+        assert_eq!(pulses(&mut s, Phase::Over, true, 3_000), 0);
     }
 }

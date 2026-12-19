@@ -3,6 +3,8 @@
 
 pub mod alert;
 pub mod ble;
+pub mod bus;
 pub mod fall;
+pub mod haptic;
 pub mod journal_flash;
 pub mod modem_uart;

@@ -7,7 +7,9 @@ use parksense_core::flashlog::FlashLog;
 use parksense_core::timewait::DEFAULT_WAIT_S;
 use parksense_wearable::alert::Alert;
 use parksense_wearable::ble::{BleMsg, BleServer};
+use parksense_wearable::bus;
 use parksense_wearable::fall::FallLoop;
+use parksense_wearable::haptic::Haptic;
 use parksense_wearable::journal_flash::PartitionFlash;
 use parksense_wearable::modem_uart::ModemPort;
 
@@ -108,11 +110,19 @@ fn main() {
         peripherals.pins.gpio18.into(),
         peripherals.pins.gpio6.into(),
     );
-    // [Prototype] Placeholder pins, see `alert`. NOT VERIFIED on our board.
+    // [Prototype] Placeholder pins, see `alert` and `haptic`. NOT VERIFIED on our board.
+    let i2c = bus::open(
+        peripherals.i2c0,
+        peripherals.pins.gpio8.into(),
+        peripherals.pins.gpio9.into(),
+    );
+    // The IMU driver will take a clone of `i2c` here.
+    let haptic = i2c.and_then(Haptic::open);
     let alert = Alert::new(
         DEFAULT_COUNTDOWN_MS,
         peripherals.pins.gpio4.into(),
         peripherals.pins.gpio5.into(),
+        haptic,
     );
     let mut fall = FallLoop::new(Instant::now(), modem, alert);
     if cfg!(feature = "fake-fall-button") {
