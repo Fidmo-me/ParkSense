@@ -10,6 +10,7 @@ use parksense_wearable::ble::{BleMsg, BleServer};
 use parksense_wearable::bus;
 use parksense_wearable::fall::FallLoop;
 use parksense_wearable::haptic::Haptic;
+use parksense_wearable::imu::Imu;
 use parksense_wearable::journal_flash::PartitionFlash;
 use parksense_wearable::modem_uart::ModemPort;
 
@@ -116,7 +117,7 @@ fn main() {
         peripherals.pins.gpio8.into(),
         peripherals.pins.gpio9.into(),
     );
-    // The IMU driver will take a clone of `i2c` here.
+    let mut imu = i2c.clone().and_then(Imu::open);
     let haptic = i2c.and_then(Haptic::open);
     let alert = Alert::new(
         DEFAULT_COUNTDOWN_MS,
@@ -159,6 +160,12 @@ fn main() {
         let pressed = down && !was_down;
         was_down = down;
         fall.poll(&mut journal, &mut delivery, now_s, pressed);
+
+        if let Some(imu) = imu.as_mut() {
+            // The team's detector takes the samples here (rule A3.3); until then they only go
+            // to the rate log inside `Imu`.
+            imu.poll(|_sample| {});
+        }
 
         let Some(ble) = &ble else {
             std::thread::sleep(LOOP_PAUSE);
