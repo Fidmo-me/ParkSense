@@ -80,11 +80,15 @@ test("packetDetails: a fall says what happened with the alarm", () => {
   const tail = "Длительность 4.5 с, координаты неизвестны";
   assert.equal(packetDetails(event(PacketType.FALL_EVENT, 0)), `Помощь вызвана. ${tail}`);
   assert.equal(packetDetails(event(PacketType.FALL_EVENT, 1)), `Отменено вовремя: никому не отправлено. ${tail}`);
+  assert.equal(
+    packetDetails(event(PacketType.FALL_EVENT, 3)),
+    `Исход неизвестен: пояс перезапустился во время тревоги, SMS родным могла уйти. ${tail}`,
+  );
   assert.equal(packetDetails(event(PacketType.FALL_EVENT, 2)), `Отменено после тревоги: родным ушло «тревога отменена». ${tail}`);
 });
 
 test("packetDetails: an undefined cancel value is not shown as a known outcome", () => {
-  assert.equal(packetDetails(event(PacketType.FALL_EVENT, 3)), "Неизвестная отметка об отмене (3). Длительность 4.5 с, координаты неизвестны");
+  assert.equal(packetDetails(event(PacketType.FALL_EVENT, 4)), "Неизвестная отметка об отмене (4). Длительность 4.5 с, координаты неизвестны");
 });
 
 test("packetDetails: freezing has no alarm, so nothing is said about help or cancelling", () => {

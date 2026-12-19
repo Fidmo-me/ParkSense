@@ -28,6 +28,8 @@ export const FallCancel = {
   IN_TIME: 1,
   /** Cancelled when the alarm SMS or the call may already have reached the relative. */
   AFTER_ALARM: 2,
+  /** The belt restarted during the alarm, so the outcome is not known (decision 41). The SMS may have gone. */
+  UNKNOWN: 3,
 } as const;
 
 export const PacketType = {

@@ -26,7 +26,15 @@
 //!   stored, `poll` keeps returning the error and sends nothing, so the event never leaves
 //!   without the time it already has.
 //!
-//! New records must be written through [`Delivery::record`]: a direct `FlashLog::append` is not
+//! Drafts (decision 41): an event that is still running (a fall during its alarm) is stored at
+//! once with [`Delivery::record_draft`] and held back. [`Delivery::finish_draft`] stores the final
+//! record and then marks the draft sent, so it never goes out. If the belt restarts before that,
+//! the new power-on does not know the draft and sends it like any unsent record: the app learns
+//! that the event happened, with whatever the draft says ("outcome unknown" for a fall). The order
+//! "final first, then mark the draft" means a reset between the two gives the app both records,
+//! never none.
+//!
+//! New records must be written through [`Delivery::record`] or the draft calls: a direct `FlashLog::append` is not
 //! seen by the "nothing to send" shortcut and could wait until the next change.
 
 use crate::flashlog::{Error, Flash, FlashLog};
@@ -107,6 +115,11 @@ pub struct Delivery<const N: usize> {
     second_due: Option<u32>,
     /// A backfilled time whose write to flash failed: `(seq, unix_s)`, retried on `poll`.
     unwritten_time: Option<(u32, u32)>,
+    /// The draft of the running event: held back, not sent.
+    draft: Option<u32>,
+    /// A draft whose final record is stored but whose sent mark failed. `poll` retries the mark
+    /// first and sends nothing until it succeeds, so the draft stays held back.
+    dead_draft: Option<u32>,
     /// The last scan found nothing to send and no record changed since: skip the next scan.
     /// Only `record` and released waits change what a scan can find. Always `false` while
     /// something is in flight, because only an empty scan sets it.
@@ -124,6 +137,8 @@ impl<const N: usize> Delivery<N> {
             in_flight: None,
             second_due: None,
             unwritten_time: None,
+            draft: None,
+            dead_draft: None,
             idle: false,
         }
     }
@@ -146,6 +161,50 @@ impl<const N: usize> Delivery<N> {
             let _ = self.wait.push(seq, event_s, ready_s);
         }
         self.idle = false;
+        Ok(seq)
+    }
+
+    /// Store the draft of an event that is still running and hold it back (decision 41). A
+    /// second draft releases the first one, which then goes out like any record: nothing is
+    /// dropped. The draft does not wait for the time.
+    pub fn record_draft<F: Flash>(
+        &mut self,
+        log: &mut FlashLog<F>,
+        event_s: u32,
+        packet: Packet,
+    ) -> Result<u32, Error<F::Error>> {
+        let seq = log.append(self.boot, event_s, packet)?;
+        self.draft = Some(seq);
+        self.idle = false;
+        Ok(seq)
+    }
+
+    /// The running event is over: store its final record like [`Delivery::record`], then mark
+    /// its draft sent so it never goes out. `draft` is the seq that `record_draft` returned for
+    /// this event (`None` if storing the draft failed), so a retry never touches a newer draft.
+    /// On `Err` nothing was stored and the draft is still held: call again with the same
+    /// arguments. A failed sent mark is not an error here: the draft stays held and `poll`
+    /// retries the mark. Only one failed mark is kept: if an older one still fails when a new
+    /// one replaces it, that older draft goes out too (two entries in the app, nothing lost).
+    pub fn finish_draft<F: Flash>(
+        &mut self,
+        log: &mut FlashLog<F>,
+        draft: Option<u32>,
+        event_s: u32,
+        ready_s: u32,
+        packet: Packet,
+    ) -> Result<u32, Error<F::Error>> {
+        let seq = self.record(log, event_s, ready_s, packet)?;
+        if let Some(draft) = draft {
+            if self.draft == Some(draft) {
+                self.draft = None;
+            }
+            // One more try for an older failed mark before it is replaced.
+            let _ = self.bury_draft(log);
+            self.dead_draft = Some(draft);
+            // A failure is retried on `poll`; the final record is stored either way.
+            let _ = self.bury_draft(log);
+        }
         Ok(seq)
     }
 
@@ -178,6 +237,7 @@ impl<const N: usize> Delivery<N> {
         now_s: u32,
         unix_now: Option<u32>,
     ) -> Result<Option<Outgoing>, Error<F::Error>> {
+        self.bury_draft(log)?;
         if let Some((seq, unix_s)) = self.unwritten_time {
             store_time(log, seq, unix_s)?;
             self.unwritten_time = None;
@@ -222,7 +282,11 @@ impl<const N: usize> Delivery<N> {
 
         let mut cursor = log.oldest();
         while let Some(record) = log.next(&mut cursor)? {
-            if record.sent || self.wait.contains(record.seq) {
+            if record.sent
+                || self.wait.contains(record.seq)
+                // A pending `dead_draft` never gets here: `bury_draft` failed above.
+                || self.draft == Some(record.seq)
+            {
                 continue;
             }
             let packet = record.packet_to_send().encode();
@@ -265,6 +329,17 @@ impl<const N: usize> Delivery<N> {
 }
 
 impl<const N: usize> Delivery<N> {
+    /// Mark the finished draft sent, if one is pending.
+    fn bury_draft<F: Flash>(&mut self, log: &mut FlashLog<F>) -> Result<(), Error<F::Error>> {
+        if let Some(seq) = self.dead_draft {
+            match log.mark_sent(seq) {
+                Ok(()) | Err(Error::AlreadySet | Error::NotFound) => self.dead_draft = None,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     fn send(&mut self, seq: u32, part: Part, bytes: &[u8], now_s: u32) -> Outgoing {
         self.in_flight = Some(InFlight {
             seq,
@@ -329,6 +404,155 @@ mod tests {
 
     fn part(seq: u32, part: Part) -> Outgoing {
         Outgoing::new(seq, part, &[])
+    }
+
+    // ----- Drafts (decision 41) -----
+
+    #[test]
+    fn a_draft_is_held_back_but_other_events_go() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        assert_eq!(d.poll(&mut log, 2, None).unwrap(), None);
+        let b = d.record(&mut log, 3, 3, fall(3, Some(UNIX + 2))).unwrap();
+        let out = d.poll(&mut log, 4, None).unwrap().unwrap();
+        assert_eq!(out.seq, b);
+        d.confirmed(&mut log, &out, true).unwrap();
+        assert_eq!(d.poll(&mut log, 5, None).unwrap(), None);
+    }
+
+    #[test]
+    fn finishing_stores_the_final_record_and_never_sends_the_draft() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        let b = d
+            .finish_draft(&mut log, Some(a), 1, 40, fall(1, Some(UNIX + 9)))
+            .unwrap();
+        assert!(log.find(a).unwrap().sent);
+        let out = d.poll(&mut log, 41, None).unwrap().unwrap();
+        assert_eq!(out.seq, b);
+        assert_eq!(
+            Packet::decode(out.bytes()).unwrap(),
+            fall(1, Some(UNIX + 9))
+        );
+        d.confirmed(&mut log, &out, true).unwrap();
+        assert_eq!(d.poll(&mut log, 42, None).unwrap(), None);
+    }
+
+    #[test]
+    fn the_final_record_without_a_time_waits_for_it() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 100, fall(100, None)).unwrap();
+        let b = d
+            .finish_draft(&mut log, Some(a), 100, 140, fall(100, None))
+            .unwrap();
+        assert_eq!(d.poll(&mut log, 141, None).unwrap(), None);
+        let out = d.poll(&mut log, 300, Some(UNIX)).unwrap().unwrap();
+        assert_eq!(out.seq, b);
+        assert_eq!(Packet::decode(out.bytes()).unwrap().timestamp_s, UNIX - 200);
+    }
+
+    #[test]
+    fn a_draft_from_an_earlier_power_on_goes_out() {
+        let (mut log, mut d) = setup();
+        let a = d.record_draft(&mut log, 7, fall(7, None)).unwrap();
+        // reset during the alarm
+        let mut log = FlashLog::open(log.into_inner()).unwrap();
+        let mut d: Delivery<4> = Delivery::new(log.next_boot(), W);
+        d.set_link(true, 100);
+        let out = d.poll(&mut log, 1, None).unwrap().unwrap();
+        assert_eq!(out.seq, a);
+        assert_eq!(Packet::decode(out.bytes()).unwrap(), fall(7, None));
+    }
+
+    #[test]
+    fn a_failed_final_write_keeps_the_draft_held() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        log.flash_mut().budget = Some(0);
+        assert!(
+            d.finish_draft(&mut log, Some(a), 1, 40, fall(1, Some(UNIX + 9)))
+                .is_err()
+        );
+        log.flash_mut().budget = None;
+        assert!(!log.find(a).unwrap().sent);
+        assert_eq!(d.poll(&mut log, 41, None).unwrap(), None);
+        let b = d
+            .finish_draft(&mut log, Some(a), 1, 42, fall(1, Some(UNIX + 9)))
+            .unwrap();
+        assert_eq!(d.poll(&mut log, 43, None).unwrap().unwrap().seq, b);
+    }
+
+    #[test]
+    fn a_failed_draft_mark_is_retried_and_the_draft_stays_held() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        // enough for the final record, not for the mark
+        log.flash_mut().budget = Some(crate::journal::RECORD_LEN);
+        let b = d
+            .finish_draft(&mut log, Some(a), 1, 40, fall(1, Some(UNIX + 9)))
+            .unwrap();
+        assert!(!log.find(a).unwrap().sent);
+        assert!(d.poll(&mut log, 41, None).is_err());
+        log.flash_mut().budget = None;
+        let out = d.poll(&mut log, 42, None).unwrap().unwrap();
+        assert_eq!(out.seq, b);
+        assert!(log.find(a).unwrap().sent);
+        d.confirmed(&mut log, &out, true).unwrap();
+        assert_eq!(d.poll(&mut log, 43, None).unwrap(), None);
+    }
+
+    #[test]
+    fn a_second_draft_releases_the_first() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        // an empty scan first: the released draft must still be found
+        assert_eq!(d.poll(&mut log, 2, None).unwrap(), None);
+        d.record_draft(&mut log, 3, fall(3, Some(UNIX + 2)))
+            .unwrap();
+        assert_eq!(d.poll(&mut log, 4, None).unwrap().unwrap().seq, a);
+    }
+
+    #[test]
+    fn a_retried_final_record_buries_its_own_draft_not_the_newer_one() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let a = d.record_draft(&mut log, 1, fall(1, Some(UNIX))).unwrap();
+        log.flash_mut().budget = Some(0);
+        assert!(
+            d.finish_draft(&mut log, Some(a), 1, 40, fall(1, Some(UNIX + 9)))
+                .is_err()
+        );
+        log.flash_mut().budget = None;
+        // a new fall starts before the final record of the first one is retried
+        let b = d
+            .record_draft(&mut log, 50, fall(50, Some(UNIX + 49)))
+            .unwrap();
+        let fa = d
+            .finish_draft(&mut log, Some(a), 1, 51, fall(1, Some(UNIX + 9)))
+            .unwrap();
+        assert!(log.find(a).unwrap().sent);
+        assert!(!log.find(b).unwrap().sent);
+        let out = d.poll(&mut log, 52, None).unwrap().unwrap();
+        assert_eq!(out.seq, fa);
+        d.confirmed(&mut log, &out, true).unwrap();
+        // the second fall is still running: its draft stays held
+        assert_eq!(d.poll(&mut log, 53, None).unwrap(), None);
+    }
+
+    #[test]
+    fn finishing_without_a_draft_is_a_plain_record() {
+        let (mut log, mut d) = setup();
+        d.set_link(true, 100);
+        let b = d
+            .finish_draft(&mut log, None, 1, 1, fall(1, Some(UNIX)))
+            .unwrap();
+        assert_eq!(d.poll(&mut log, 2, None).unwrap().unwrap().seq, b);
     }
 
     #[test]

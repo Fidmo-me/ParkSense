@@ -68,8 +68,11 @@ export function simulateHistory(opts: HistoryOptions): Packet[] {
     for (let i = 0; i < fogCount; i++) out.push(fogPacket(rng, at(9 + i * 3)));
     if (rng() < 0.05) out.push(fallPacket(rng, at(15)));
   }
-  for (const cancel of Object.values(FallCancel)) {
-    out.push(fallPacket(rng, opts.endS - Math.floor((days * DAY_S * (cancel + 1)) / 4), cancel));
+  const cancels = Object.values(FallCancel);
+  for (const cancel of cancels) {
+    const fall = fallPacket(rng, opts.endS - Math.floor((days * DAY_S * (cancel + 1)) / (cancels.length + 1)), cancel);
+    // The draft of decision 41 is written before the modem looks for a position.
+    out.push(cancel === FallCancel.UNKNOWN ? { ...fall, latE7: null, lonE7: null } : fall);
   }
   // The belt did not know the time: uptime instead, and no GPS fix (it would have given the time).
   out.push({ ...fallPacket(rng, 125, FallCancel.NOT_CANCELLED), latE7: null, lonE7: null });

@@ -14,15 +14,16 @@
 //! - the "I'm OK" outcome (`value_b`, decision 31), known only when the incident is closed.
 //!
 //! Firmware order: pass the result of `Incident::fall_detected` to
-//! [`FallRecorder::fall_detected`], every other `Step` to [`FallRecorder::step`], and after each
-//! call into the incident try [`FallRecorder::take`] with `Incident::fall_cancel()`. A ready
-//! record goes to `Delivery::record` with `ready_s` = now (decision 34: the wait for the time
-//! starts when the alarm is over). `take` must follow every call, `tick` included: the call cap
+//! [`FallRecorder::fall_detected`] and store the draft it returns with `Delivery::record_draft`
+//! (decision 41); keep the seq it returns. Pass every other `Step` to [`FallRecorder::step`], and after each call into the
+//! incident try [`FallRecorder::take`] with `Incident::fall_cancel()`. A ready record goes to
+//! `Delivery::finish_draft` with that seq and `ready_s` = now (decision 34: the wait for the time starts when
+//! the alarm is over); on a flash error keep it and call again. `take` must follow every call, `tick` included: the call cap
 //! closes the incident with a plain `Step::None`.
 //!
-//! NOT COVERED (question to the team): the record lives in RAM until the incident is closed, up
-//! to the countdown plus the sequence plus 10 minutes of call. A reset in that window (brown-out
-//! when the modem transmits, watchdog) loses the record, although the SMS may have gone out.
+//! A reset during the alarm (brown-out when the modem transmits, watchdog) loses the RAM state;
+//! the draft in the journal then tells the app that a fall happened with an unknown outcome
+//! (decision 41, the team chose this on 2026-12-19).
 
 use crate::incident::Step;
 use crate::modem::{Action, Position};
@@ -60,21 +61,28 @@ impl FallRecorder {
     /// The incident answered a detected fall with `step`. Only [`Step::CountdownStarted`] opens
     /// a record; a fall ignored on charge or during a running incident records nothing.
     /// `uptime_s` and `clock` (Unix seconds, if known) must be read at detection.
+    ///
+    /// Returns the draft to store at once with `Delivery::record_draft` (decision 41): the same
+    /// fall with the outcome [`FallCancel::Unknown`] and no position. It reaches the app only if
+    /// the belt restarts before the incident is closed.
     pub fn fall_detected(
         &mut self,
         step: Step,
         uptime_s: u32,
         clock: Option<u32>,
         duration_ms: u32,
-    ) {
-        if step == Step::CountdownStarted {
-            self.open = Some(Open {
-                event_s: uptime_s,
-                timestamp_s: event_timestamp(clock, uptime_s),
-                duration_ms,
-                position: None,
-            });
+    ) -> Option<FallReady> {
+        if step != Step::CountdownStarted {
+            return None;
         }
+        let open = Open {
+            event_s: uptime_s,
+            timestamp_s: event_timestamp(clock, uptime_s),
+            duration_ms,
+            position: None,
+        };
+        self.open = Some(open);
+        Some(open.ready(FallCancel::Unknown))
     }
 
     /// Any other step of the incident: keeps the position from the end of the sequence.
@@ -88,22 +96,27 @@ impl FallRecorder {
     /// while the button can still change the outcome. Returns the record once.
     pub fn take(&mut self, cancel: Option<FallCancel>) -> Option<FallReady> {
         let cancel = cancel?;
-        let open = self.open.take()?;
-        let (lat_e7, lon_e7) = match open.position {
+        Some(self.open.take()?.ready(cancel))
+    }
+}
+
+impl Open {
+    fn ready(&self, cancel: FallCancel) -> FallReady {
+        let (lat_e7, lon_e7) = match self.position {
             Some(p) => (p.lat_e7, p.lon_e7),
             None => (COORD_UNKNOWN, COORD_UNKNOWN),
         };
-        Some(FallReady {
-            event_s: open.event_s,
+        FallReady {
+            event_s: self.event_s,
             packet: Packet {
                 ptype: PacketType::FallEvent,
-                timestamp_s: open.timestamp_s,
-                value_a: open.duration_ms,
+                timestamp_s: self.timestamp_s,
+                value_a: self.duration_ms,
                 lat_e7,
                 lon_e7,
                 value_b: cancel as u16,
             },
-        })
+        }
     }
 }
 
@@ -132,6 +145,38 @@ mod tests {
             lat_e7: 512_345_678,
             lon_e7: 714_567_890,
         }
+    }
+
+    #[test]
+    fn the_draft_has_the_unknown_outcome_and_no_position() {
+        let mut rec = FallRecorder::new();
+        let draft = rec.fall_detected(Step::CountdownStarted, 100, Some(NOW_UNIX), 4_500);
+        assert_eq!(
+            draft,
+            Some(FallReady {
+                event_s: 100,
+                packet: Packet {
+                    ptype: PacketType::FallEvent,
+                    timestamp_s: NOW_UNIX,
+                    value_a: 4_500,
+                    lat_e7: COORD_UNKNOWN,
+                    lon_e7: COORD_UNKNOWN,
+                    value_b: FallCancel::Unknown as u16,
+                },
+            })
+        );
+        // the final record differs only in what the incident found out
+        rec.step(finished(Some(here())));
+        let ready = rec.take(Some(FallCancel::NotCancelled)).unwrap();
+        assert_eq!(ready.event_s, 100);
+        assert_eq!(ready.packet.timestamp_s, NOW_UNIX);
+        assert_eq!(ready.packet.value_a, 4_500);
+    }
+
+    #[test]
+    fn an_ignored_fall_has_no_draft() {
+        let mut rec = FallRecorder::new();
+        assert_eq!(rec.fall_detected(Step::None, 100, None, 0), None);
     }
 
     #[test]

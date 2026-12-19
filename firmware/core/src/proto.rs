@@ -103,6 +103,9 @@ pub enum FallCancel {
     InTime = 1,
     /// Cancelled when the alarm SMS or the call may already have reached the relative.
     AfterAlarm = 2,
+    /// The belt restarted during the alarm, so the outcome is not known: the alarm SMS or the
+    /// call may or may not have gone out (decision 41, the draft record of a fall).
+    Unknown = 3,
 }
 
 /// Decoded packet. The meaning of `value_a` / `value_b` depends on `ptype`.
@@ -385,6 +388,7 @@ mod tests {
         assert_eq!(FallCancel::NotCancelled as u16, 0);
         assert_eq!(FallCancel::InTime as u16, 1);
         assert_eq!(FallCancel::AfterAlarm as u16, 2);
+        assert_eq!(FallCancel::Unknown as u16, 3);
     }
 
     #[test]

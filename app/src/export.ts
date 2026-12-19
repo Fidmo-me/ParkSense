@@ -7,7 +7,8 @@
 // are strings that are plain decimal numbers such as "-12.3456789" (used for coordinates).
 //
 // Unknown time (see hasTime in proto.ts): timestamp_utc is empty, timestamp_s keeps the raw value (the
-// belt's uptime). "cancelled" is the raw value_b; for FALL_EVENT: 0 no, 1 in time, 2 after the alarm.
+// belt's uptime). "cancelled" is the raw value_b; for FALL_EVENT: 0 no, 1 in time, 2 after the alarm,
+// 3 unknown (the belt restarted during the alarm, decision 41).
 //
 // TODO(PDF): PDF export is NOT implemented. Without third-party dependencies the options are
 //   (a) window.print() on a print-styled report page (user picks "Save as PDF") - simplest;

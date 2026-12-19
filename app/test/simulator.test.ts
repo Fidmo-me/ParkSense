@@ -72,5 +72,6 @@ test("history shows the unusual cases: events without a time and every cancel va
   assert.deepEqual(untimed.map((p) => p.type), [PacketType.FALL_EVENT, PacketType.FOG_EVENT]);
   for (const p of untimed) assert.equal(p.latE7, null); // a GPS fix would also have given the time
   const cancels = new Set(h.filter((p) => p.type === PacketType.FALL_EVENT).map((p) => p.valueB));
-  assert.deepEqual([...cancels].sort(), [0, 1, 2]);
+  assert.deepEqual([...cancels].sort(), [0, 1, 2, 3]);
+  for (const p of h.filter((p) => p.type === PacketType.FALL_EVENT && p.valueB === 3)) assert.equal(p.latE7, null);
 });

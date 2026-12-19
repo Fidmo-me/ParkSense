@@ -30,6 +30,7 @@ function fallOutcome(valueB: number): string {
     case FallCancel.NOT_CANCELLED: return "Помощь вызвана";
     case FallCancel.IN_TIME: return "Отменено вовремя: никому не отправлено";
     case FallCancel.AFTER_ALARM: return "Отменено после тревоги: родным ушло «тревога отменена»";
+    case FallCancel.UNKNOWN: return "Исход неизвестен: пояс перезапустился во время тревоги, SMS родным могла уйти";
     default: return `Неизвестная отметка об отмене (${valueB})`;
   }
 }
