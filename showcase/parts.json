@@ -1,0 +1,119 @@
+{
+  "_comment": "AI-DRAFT: written by Claude Code on 2026-12-19, the team must review it. Part list for the exploded-view site. 'node' = node name inside assets/belt_assembly.glb. GLB units are metres (0.1 = 100 mm). Axes in the GLB: X along the belt, Y across the belt, Z away from the body (up). 'explode_mm' = offset of the part in the fully exploded state, in millimetres, along X/Y/Z. 'step' = scroll step at which the part starts to move (1 = first). Sizes of most electronics are placeholders, the real parts are not measured yet.",
+  "units": "m",
+  "up_axis_in_glb": "Z",
+  "parts": [
+    {
+      "node": "g_belt",
+      "label": "Ремень",
+      "role": "Модуль носится на обычном поясном ремне шириной 40–50 мм; ремень проходит через туннель на задней стенке корпуса.",
+      "color": "#333333",
+      "step": 1,
+      "explode_mm": [0, 0, -45]
+    },
+    {
+      "node": "lid",
+      "label": "Крышка корпуса",
+      "role": "Печатается на 3D-принтере из PETG. Крепится четырьмя винтами M3. В крышке отверстие под большую кнопку и рамка под GPS-антенну.",
+      "color": "#D9DEE6",
+      "step": 1,
+      "explode_mm": [0, 0, 90]
+    },
+    {
+      "node": "g_button",
+      "label": "Кнопка «Я в порядке»",
+      "role": "Большая кнопка 24 мм с подсветкой. Нажатие во время 30-секундного отсчёта отменяет тревогу.",
+      "color": "#E8442E",
+      "step": 2,
+      "explode_mm": [0, 0, 130]
+    },
+    {
+      "node": "g_gps",
+      "label": "GPS-антенна",
+      "role": "Активная керамическая антенна 25×25 мм под крышкой: даёт координаты для SMS родственнику.",
+      "color": "#D9BF8C",
+      "step": 2,
+      "explode_mm": [0, 25, 115]
+    },
+    {
+      "node": "g_lte_ant",
+      "label": "LTE-антенна",
+      "role": "Антенна сотовой связи: через неё модем отправляет SMS и звонит.",
+      "color": "#E68C1A",
+      "step": 2,
+      "explode_mm": [0, -25, 105]
+    },
+    {
+      "node": "g_modem",
+      "label": "LTE-модем SIMCom A7670E",
+      "role": "Отправляет SMS с координатами и звонит родственнику без телефона пользователя. Размер платы пока условный.",
+      "color": "#1A7333",
+      "step": 3,
+      "explode_mm": [30, 0, 60]
+    },
+    {
+      "node": "g_xiao",
+      "label": "Микроконтроллер XIAO ESP32-S3",
+      "role": "Мозг модуля: читает датчик движения, ведёт отсчёт, управляет модемом, связывается с приложением по Bluetooth.",
+      "color": "#1A1A1F",
+      "step": 3,
+      "explode_mm": [-30, 0, 55]
+    },
+    {
+      "node": "g_imu",
+      "label": "Датчик движения ICM-42688-P",
+      "role": "Акселерометр и гироскоп, 100 замеров в секунду. По этим данным детектор команды распознаёт падение и застывание походки.",
+      "color": "#CC3333",
+      "step": 3,
+      "explode_mm": [-15, -20, 50]
+    },
+    {
+      "node": "g_drv",
+      "label": "Драйвер вибромотора DRV2605L",
+      "role": "Управляет вибромотором: толчки во время отсчёта, чтобы человек заметил тревогу.",
+      "color": "#8C1A80",
+      "step": 4,
+      "explode_mm": [0, -25, 45]
+    },
+    {
+      "node": "g_motor",
+      "label": "Вибромотор",
+      "role": "Мини-вибромотор 3 В: тактильный сигнал во время отсчёта.",
+      "color": "#B3B3B8",
+      "step": 4,
+      "explode_mm": [10, 30, 40]
+    },
+    {
+      "node": "g_buzzer",
+      "label": "Зуммер",
+      "role": "Звуковой сигнал: писк раз в секунду во время отсчёта, затем редкий писк, пока идёт вызов помощи.",
+      "color": "#0D0D0D",
+      "step": 4,
+      "explode_mm": [-10, 30, 40]
+    },
+    {
+      "node": "g_charger",
+      "label": "Плата зарядки TP4056 (USB-C)",
+      "role": "Заряжает аккумулятор через USB-C и защищает его от переразряда.",
+      "color": "#264DB3",
+      "step": 5,
+      "explode_mm": [-25, 0, 30]
+    },
+    {
+      "node": "g_battery",
+      "label": "Аккумулятор Li-Po 1200 мА·ч",
+      "role": "Питание модуля. Заряд батареи пояс сам отправляет в приложение.",
+      "color": "#BF9933",
+      "step": 5,
+      "explode_mm": [0, 0, 22]
+    },
+    {
+      "node": "base",
+      "label": "Основание корпуса",
+      "role": "Печатается из PETG, с карманами под каждую деталь и туннелем для ремня на задней стенке.",
+      "color": "#C8CDD4",
+      "step": 0,
+      "explode_mm": [0, 0, 0]
+    }
+  ]
+}
